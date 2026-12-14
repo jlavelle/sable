@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap};
 use proptest::prelude::*;
 use sable::{
     framework::{
-        FrameError, KeymapError, LocalKeymap, ModalItem, PickerSpec, ShellObservation, TableColumn,
-        TableSpec, UiFrame, YankPayload, format_bounded_digest,
+        CaptureError, CaptureKey, CaptureSpec, FrameError, KeymapError, LocalKeymap, ModalItem,
+        PickerSpec, ShellObservation, TableColumn, TableSpec, UiFrame, YankPayload,
+        format_bounded_digest,
     },
     shell::{PaneId, SelectionSet, SortDir, SplitLayout},
 };
@@ -109,6 +110,8 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
         visible_target_count: 10,
         total_target_count: 22,
         subscriptions: Vec::new(),
+        capture: None,
+        capture_suspended: false,
         status_msg,
         invariants_ok: errors.is_empty(),
         invariant_errors: errors,
@@ -237,6 +240,38 @@ fn unified_picker_and_local_keymap_error_paths() {
     let dup = km.bind('a', "Dup", DemoMsg::Toggle).unwrap_err();
     assert_eq!(dup, KeymapError::DuplicateLocalKey('a'));
     assert!(dup.to_string().contains("[KEYMAP-DUP]"));
+}
+
+#[test]
+fn capture_spec_rejects_reserved_and_duplicate_keys() {
+    let mut spec: CaptureSpec<DemoMsg> = CaptureSpec::new("rate-1");
+    spec.bind(CaptureKey::Char('a'), "Approve", DemoMsg::Toggle)
+        .expect("printable key allowed");
+    spec.bind(CaptureKey::Enter, "Commit", DemoMsg::Toggle)
+        .expect("enter allowed");
+    spec.bind(CaptureKey::Backspace, "Back", DemoMsg::Toggle)
+        .expect("backspace allowed");
+
+    assert_eq!(
+        spec.bind(CaptureKey::Char('J'), "Scroll", DemoMsg::Toggle)
+            .unwrap_err(),
+        CaptureError::Reserved
+    );
+    assert_eq!(
+        spec.bind(CaptureKey::Char('K'), "Scroll", DemoMsg::Toggle)
+            .unwrap_err(),
+        CaptureError::Reserved
+    );
+    assert_eq!(
+        spec.bind(CaptureKey::Char('a'), "Dup", DemoMsg::Toggle)
+            .unwrap_err(),
+        CaptureError::Duplicate
+    );
+    assert_eq!(
+        spec.bind(CaptureKey::Enter, "Dup Enter", DemoMsg::Toggle)
+            .unwrap_err(),
+        CaptureError::Duplicate
+    );
 }
 
 #[test]

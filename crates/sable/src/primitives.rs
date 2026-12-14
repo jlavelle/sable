@@ -690,6 +690,7 @@ impl RenderOnce for SableStatusbar {
 #[derive(IntoElement)]
 pub struct SableAppShell {
     toolbar: Option<AnyElement>,
+    capture_bar: Option<AnyElement>,
     statusbar: Option<AnyElement>,
     body: Option<AnyElement>,
 }
@@ -704,6 +705,7 @@ impl SableAppShell {
     pub fn new() -> Self {
         Self {
             toolbar: None,
+            capture_bar: None,
             statusbar: None,
             body: None,
         }
@@ -711,6 +713,11 @@ impl SableAppShell {
 
     pub fn toolbar(mut self, el: impl IntoElement) -> Self {
         self.toolbar = Some(el.into_any_element());
+        self
+    }
+
+    pub fn capture_bar(mut self, el: impl IntoElement) -> Self {
+        self.capture_bar = Some(el.into_any_element());
         self
     }
 
@@ -751,6 +758,9 @@ impl RenderOnce for SableAppShell {
                     .overflow_hidden()
                     .child(b),
             );
+        }
+        if let Some(cb) = self.capture_bar {
+            root = root.child(cb);
         }
         if let Some(sb) = self.statusbar {
             root = root.child(sb);

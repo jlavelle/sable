@@ -2882,6 +2882,125 @@ impl<Msg: Clone> LocalKeymap<Msg> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CaptureKey {
+    Char(char),
+    Enter,
+    Backspace,
+}
+
+impl CaptureKey {
+    pub fn display_label(self) -> String {
+        match self {
+            Self::Char(' ') => "SPC".into(),
+            Self::Char(ch) => ch.to_string(),
+            Self::Enter => "RET".into(),
+            Self::Backspace => "BS".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    Reserved,
+    Duplicate,
+}
+
+impl Display for CaptureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reserved => {
+                f.write_str("[CAPTURE-RESERVED] key is reserved by the shell in capture mode")
+            }
+            Self::Duplicate => {
+                f.write_str("[CAPTURE-DUP] key is already bound in this CaptureSpec")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureBinding<Msg> {
+    pub key: CaptureKey,
+    pub label: String,
+    pub msg: Msg,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureSpec<Msg> {
+    id: String,
+    bindings: Vec<CaptureBinding<Msg>>,
+    scroll_target: Option<String>,
+}
+
+impl<Msg: Clone> CaptureSpec<Msg> {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            bindings: Vec::new(),
+            scroll_target: None,
+        }
+    }
+
+    pub fn bind(
+        &mut self,
+        key: CaptureKey,
+        label: impl Into<String>,
+        msg: Msg,
+    ) -> Result<&mut Self, CaptureError> {
+        if matches!(key, CaptureKey::Char('J' | 'K'))
+            || matches!(key, CaptureKey::Char(ch) if ch.is_control())
+        {
+            return Err(CaptureError::Reserved);
+        }
+        if self.bindings.iter().any(|b| b.key == key) {
+            return Err(CaptureError::Duplicate);
+        }
+        self.bindings.push(CaptureBinding {
+            key,
+            label: label.into(),
+            msg,
+        });
+        Ok(self)
+    }
+
+    pub fn scroll_target(&mut self, clip_id: impl Into<String>) -> &mut Self {
+        self.scroll_target = Some(clip_id.into());
+        self
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn bindings(&self) -> &[CaptureBinding<Msg>] {
+        &self.bindings
+    }
+
+    pub fn scroll_target_id(&self) -> Option<&str> {
+        self.scroll_target.as_deref()
+    }
+
+    pub fn lookup(&self, key: CaptureKey) -> Option<&CaptureBinding<Msg>> {
+        self.bindings.iter().find(|b| b.key == key)
+    }
+
+    pub fn legend(&self) -> Vec<(String, String)> {
+        self.bindings
+            .iter()
+            .map(|b| (b.key.display_label(), b.label.clone()))
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CaptureObservation {
+    pub id: String,
+    pub legend: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ScreenSpec<S> {
     pub id: S,
@@ -3103,6 +3222,10 @@ pub trait ModalApp: Sized + 'static {
         Vec::new()
     }
 
+    fn capture(&self, _screen: Self::Screen) -> Option<CaptureSpec<Self::Msg>> {
+        None
+    }
+
     fn update(&mut self, msg: Self::Msg, ctx: &mut ShellCtx<Self::Screen, Self::Msg>);
     fn view(&self, screen: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement;
 
@@ -3185,6 +3308,8 @@ pub struct ShellObservation {
     pub visible_target_count: usize,
     pub total_target_count: usize,
     pub subscriptions: Vec<String>,
+    pub capture: Option<CaptureObservation>,
+    pub capture_suspended: bool,
     pub status_msg: String,
     pub invariants_ok: bool,
     pub invariant_errors: Vec<String>,
@@ -3250,13 +3375,13 @@ pub mod prelude {
     pub use crate::{
         core::sable_match,
         framework::{
-            ButtonStyle, Closed, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId,
-            CustomModalSpec, DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec,
-            FrameError, InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp,
-            ModalItem, OverlayId, OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone,
-            ScreenSpec, ShellCtx, ShellEffect, ShellObservation, Subscription, TableColumn,
-            TableScrollInfo, TableSpec, UiFrame, YankFormat, YankPayload, YankSpec,
-            format_bounded_digest,
+            ButtonStyle, CaptureBinding, CaptureError, CaptureKey, CaptureObservation, CaptureSpec,
+            Closed, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec,
+            DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FrameError,
+            InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp, ModalItem, OverlayId,
+            OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone, ScreenSpec, ShellCtx,
+            ShellEffect, ShellObservation, Subscription, TableColumn, TableScrollInfo, TableSpec,
+            UiFrame, YankFormat, YankPayload, YankSpec, format_bounded_digest,
         },
         shell::{PaneId, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
     };

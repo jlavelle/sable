@@ -143,8 +143,15 @@ pub fn verify_app_laws<A: ModalApp + Default>() {
         "ModalApp::screens() must declare at least one screen"
     );
 
+    let suspend_capture = |h: &mut ShellTestHarness<A>| {
+        if h.observe().mode_kind == "Capture" {
+            h.keystrokes("escape");
+        }
+    };
+
     // 1. Audit every declared screen: focus ownership, epoch BoundsBook, yank audit.
     for idx in 1..=screen_count.min(9) {
+        suspend_capture(&mut h);
         h.keystrokes(&format!("space {idx}"));
         h.assert_invariants(&format!("screen-{idx}-visit"));
         let audit = h.read_shell(|s, _| s.yank_audit_violations());
@@ -153,8 +160,10 @@ pub fn verify_app_laws<A: ModalApp + Default>() {
             "yank audit failed on screen {idx}: {audit:?}"
         );
     }
+    suspend_capture(&mut h);
     h.keystrokes("space 1");
     h.assert_invariants("return-screen-1");
+    suspend_capture(&mut h);
 
     // 2. Overlay isolation & exact focus restoration (Help + Command Palette).
     let before_obs = h.observe();
@@ -206,10 +215,17 @@ pub fn verify_app_laws<A: ModalApp + Default>() {
     h.assert_invariants("resize-enter");
     h.keystrokes("l h j k tab = escape");
     h.assert_invariants("resize-exit");
+    let after_resize = h.observe();
+    let has_capture = h.read_shell(|s, _| s.app().capture(s.screen).is_some());
+    let expected_mode = if has_capture && !after_resize.capture_suspended {
+        ModalMode::Capture
+    } else {
+        ModalMode::quiescent()
+    };
     assert_eq!(
         h.read_shell(|s, _| s.mode.clone()),
-        ModalMode::quiescent(),
-        "Esc must exit RESIZE mode back to UiNormal"
+        expected_mode,
+        "Esc must exit RESIZE mode back to expected rest mode"
     );
 
     // 4. Real Window::dispatch_keystroke fuzzing across 3 deterministic seeds (100 steps each).

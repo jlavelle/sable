@@ -898,6 +898,7 @@ pub enum ModalMode {
     VimEdit {
         submode: EmbeddedVimSubmode,
     },
+    Capture,
 }
 
 impl Default for ModalMode {
@@ -961,6 +962,7 @@ impl ModalMode {
                 submode: EmbeddedVimSubmode::Visual,
             } => "VIM·VISUAL",
             Self::VimEdit { .. } => "VIM·NORMAL",
+            Self::Capture => "CAPTURE",
         }
     }
 
@@ -985,7 +987,8 @@ impl ModalMode {
             | Self::Hint(_)
             | Self::Search { .. }
             | Self::Command { .. }
-            | Self::Resize { .. } => Self::quiescent(),
+            | Self::Resize { .. }
+            | Self::Capture => Self::quiescent(),
             Self::VimEdit { submode } => match (coupling, submode) {
                 (FieldCoupling::DirectInsert, EmbeddedVimSubmode::Insert) => Self::quiescent(),
                 (

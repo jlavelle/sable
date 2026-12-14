@@ -127,5 +127,13 @@
       "bottom_split_visible": true,
       "bottom_split_height_gt": 260
     }
+  },
+  {
+    "name": "review-capture-mode",
+    "keys": "escape space 4 ctrl-d a",
+    "expect": {
+      "screen": "Review",
+      "mode": "Capture"
+    }
   }
 ]

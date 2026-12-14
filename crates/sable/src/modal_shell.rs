@@ -45,11 +45,11 @@ use vim_engine_rs::registers::{SharedRegisterStore, memory_register_store};
 use crate::{
     driver::parse_key_sequence,
     framework::{
-        ButtonStyle, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec,
-        DrawerSpec, FrameError, ModalApp, OverlayId, OverlaySpec, PickerEntry, PickerSpec,
-        RegisteredControl, SableElement, ScreenSpec, ShellCtx, ShellEffect, ShellObservation,
-        ShellOrAppMsg, ShellRenderEnv, TableScrollInfo, UiFrame, YankPayload, YankSelectionHook,
-        YankSpec, content_clip_id, format_bounded_digest,
+        ButtonStyle, CaptureKey, CaptureObservation, CaptureSpec, ConfirmOption, ConfirmSpec,
+        ContentScrollInfo, ControlId, CustomModalSpec, DrawerSpec, FrameError, ModalApp, OverlayId,
+        OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SableElement, ScreenSpec,
+        ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv, TableScrollInfo,
+        UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id, format_bounded_digest,
     },
     primitives::{
         SableAppShell, SableBadge, SableButton, SableCluster, SableCode, SableKbd, SableStatusbar,
@@ -154,6 +154,8 @@ pub struct ModalShell<A: ModalApp> {
     pub last_search: String,
     search_origin_focus: Option<FocusSnapshot>,
     subscriptions: HashMap<String, ActiveSubscription>,
+    capture_suspended: bool,
+    last_capture_id: Option<String>,
 }
 
 impl<A: ModalApp> Focusable for ModalShell<A> {
@@ -225,8 +227,11 @@ impl<A: ModalApp> ModalShell<A> {
             last_search: String::new(),
             search_origin_focus: None,
             subscriptions: HashMap::new(),
+            capture_suspended: false,
+            last_capture_id: None,
         };
         shell.reconcile_subscriptions(cx);
+        shell.sync_capture_state();
         shell
     }
 
@@ -397,6 +402,30 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
+    pub fn rest_mode(&self) -> ModalMode {
+        if self.overlays.is_empty()
+            && !self.capture_suspended
+            && self.app.capture(self.screen).is_some()
+        {
+            ModalMode::Capture
+        } else {
+            ModalMode::quiescent()
+        }
+    }
+
+    fn sync_capture_state(&mut self) {
+        let spec_id = self.app.capture(self.screen).map(|s| s.id().to_owned());
+        if spec_id != self.last_capture_id {
+            self.last_capture_id = spec_id;
+            self.capture_suspended = false;
+        }
+        if self.overlays.is_empty()
+            && (self.mode.is_quiescent() || matches!(self.mode, ModalMode::Capture))
+        {
+            self.mode = self.rest_mode();
+        }
+    }
+
     pub fn dispatch_app_msg(&mut self, msg: A::Msg, cx: &mut Context<Self>) {
         let mut ctx = ShellCtx::with_snapshot(self.selection_snapshot(), self.focused_id.clone());
         self.app.update(msg, &mut ctx);
@@ -404,6 +433,7 @@ impl<A: ModalApp> ModalShell<A> {
             self.apply_effect(effect, cx);
         }
         self.reconcile_subscriptions(cx);
+        self.sync_capture_state();
         cx.notify();
     }
 
@@ -442,7 +472,7 @@ impl<A: ModalApp> ModalShell<A> {
                 if let Some(frame) = self.overlays.remove(&id)
                     && was_top
                 {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     self.restore_focus(frame.saved_focus);
                 }
             }
@@ -523,7 +553,7 @@ impl<A: ModalApp> ModalShell<A> {
             saved_focus,
             initial_focus.clone(),
         );
-        self.mode = ModalMode::quiescent();
+        self.mode = self.rest_mode();
         self.active_pane = PaneId::Overlay;
         self.active_region = "region:overlay".into();
         self.focused_id = initial_focus;
@@ -538,7 +568,7 @@ impl<A: ModalApp> ModalShell<A> {
             return false;
         };
         let frame_label = frame.spec.spec.label().to_owned();
-        self.mode = ModalMode::quiescent();
+        self.mode = self.rest_mode();
         self.restore_focus(frame.saved_focus);
         let dismiss_msg = match frame.spec.spec {
             ActiveOverlaySpec::Confirm(c) => Some(c.on_dismiss),
@@ -559,7 +589,7 @@ impl<A: ModalApp> ModalShell<A> {
     /// pops stack, restores focus, and emits ONLY `terminal_msg` (NEVER `on_dismiss`!).
     fn accept_top_overlay(&mut self, terminal_msg: ShellOrAppMsg<A::Msg>, cx: &mut Context<Self>) {
         if let Some(frame) = self.overlays.pop() {
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
             self.restore_focus(frame.saved_focus);
         }
         self.dispatch_shell_or_app(terminal_msg, cx);
@@ -593,6 +623,11 @@ impl<A: ModalApp> ModalShell<A> {
 
     pub fn switch_screen(&mut self, next: A::Screen, cx: &mut Context<Self>) {
         if next == self.screen {
+            if self.capture_suspended {
+                self.capture_suspended = false;
+                self.sync_capture_state();
+                cx.notify();
+            }
             return;
         }
         self.exit_any_vim_edit(cx);
@@ -600,7 +635,9 @@ impl<A: ModalApp> ModalShell<A> {
         self.screen_focus.insert(self.screen, self.snapshot_focus());
         self.previous_screen = self.screen;
         self.screen = next;
-        self.mode = ModalMode::quiescent();
+        self.capture_suspended = false;
+        self.last_capture_id = self.app.capture(next).map(|s| s.id().to_owned());
+        self.mode = self.rest_mode();
         self.cell_col = None;
         if let Some(saved) = self.screen_focus.get(&next).cloned() {
             self.restore_focus(saved);
@@ -1158,7 +1195,7 @@ impl<A: ModalApp> ModalShell<A> {
 
     fn execute_hint_action(&mut self, id: &str, action: HintAction, cx: &mut Context<Self>) {
         if !action.is_persistent() {
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
         }
         match action {
             HintAction::Focus => self.set_focus_id(id.to_owned(), cx),
@@ -1511,7 +1548,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
             }
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
             cx.notify();
             return;
         }
@@ -1671,7 +1708,7 @@ impl<A: ModalApp> ModalShell<A> {
         let visible = self.visible_split_slots();
         match (raw, ch) {
             ("escape" | "enter" | "return", _) | (_, Some('q')) => {
-                self.mode = ModalMode::quiescent();
+                self.mode = self.rest_mode();
                 self.status_msg = "Exited RESIZE mode".into();
             }
             ("tab", _) => {
@@ -1832,7 +1869,7 @@ impl<A: ModalApp> ModalShell<A> {
             return;
         }
         if path.is_empty() && key == "tab" {
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
             self.switch_screen(self.previous_screen, cx);
             return;
         }
@@ -1841,7 +1878,7 @@ impl<A: ModalApp> ModalShell<A> {
             && num >= 1
             && num <= self.screens.len()
         {
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
             let sid = self.screens[num - 1].id;
             self.switch_screen(sid, cx);
             return;
@@ -1854,7 +1891,7 @@ impl<A: ModalApp> ModalShell<A> {
             .find(|b| b.leader.as_deref() == Some(joined.as_str()))
         {
             let id = exact.id.clone();
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
             self.run_shell_command(&id, cx);
             return;
         }
@@ -1869,7 +1906,7 @@ impl<A: ModalApp> ModalShell<A> {
                 drilled_in: false,
             };
         } else {
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
             self.status_msg = format!("SPC {joined} is undefined");
         }
         cx.notify();
@@ -1892,7 +1929,7 @@ impl<A: ModalApp> ModalShell<A> {
         if let ModalMode::Hint(mut sess) = self.mode.clone() {
             match raw {
                 "escape" => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     self.status_msg = "Cancelled hints".into();
                 }
                 "backspace" => {
@@ -1914,7 +1951,7 @@ impl<A: ModalApp> ModalShell<A> {
                                 self.mode = ModalMode::Hint(sess);
                             }
                             HintStepOutcome::Cancelled => {
-                                self.mode = ModalMode::quiescent();
+                                self.mode = self.rest_mode();
                             }
                         }
                     }
@@ -1938,7 +1975,7 @@ impl<A: ModalApp> ModalShell<A> {
         {
             let completions = complete_ex_commands(&line, &self.app_ex_entries(cx));
             match raw {
-                "escape" => self.mode = ModalMode::quiescent(),
+                "escape" => self.mode = self.rest_mode(),
                 "tab" | "down" => {
                     if !completions.is_empty() {
                         let delta: isize = if raw == "tab" && ks.modifiers.shift {
@@ -1986,13 +2023,13 @@ impl<A: ModalApp> ModalShell<A> {
                             selected: 0,
                         };
                     } else {
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                         self.execute_ex_command(&chosen, window, cx);
                     }
                 }
                 "backspace" => {
                     if line.pop().is_none() {
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                     } else {
                         self.mode = ModalMode::Command { line, selected: 0 };
                     }
@@ -2016,20 +2053,20 @@ impl<A: ModalApp> ModalShell<A> {
         {
             match raw {
                 "escape" => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     if let Some(orig) = self.search_origin_focus.take() {
                         self.restore_focus(orig);
                     }
                 }
                 "enter" | "return" => {
                     self.last_search = query.clone();
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     self.search_origin_focus = None;
                     self.jump_search(&query, !backward, false, cx);
                 }
                 "backspace" => {
                     if query.pop().is_none() {
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                     } else {
                         self.mode = ModalMode::Search { query, backward };
                     }
@@ -2074,7 +2111,7 @@ impl<A: ModalApp> ModalShell<A> {
                             let val = entity.read(cx).display_value();
                             self.dispatch_app_msg(on_c(val), cx);
                         }
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                     }
                     Some(VimKeyOutcome::SubmitAndExit(val)) => {
                         if is_inline_cell {
@@ -2084,7 +2121,7 @@ impl<A: ModalApp> ModalShell<A> {
                         {
                             self.dispatch_app_msg(on_c(val), cx);
                         }
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                     }
                     Some(VimKeyOutcome::SpillVertical(dir)) => {
                         if is_inline_cell {
@@ -2095,7 +2132,7 @@ impl<A: ModalApp> ModalShell<A> {
                             let val = entity.read(cx).display_value();
                             self.dispatch_app_msg(on_c(val), cx);
                         }
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                         self.move_directional(dir, 1, cx);
                     }
                     None => {}
@@ -2103,7 +2140,7 @@ impl<A: ModalApp> ModalShell<A> {
                 cx.notify();
                 return;
             }
-            self.mode = ModalMode::quiescent();
+            self.mode = self.rest_mode();
         }
 
         // 6. Active modal overlay isolation (single LayerStack!)
@@ -2187,12 +2224,67 @@ impl<A: ModalApp> ModalShell<A> {
             }
         }
 
+        // 6b. Capture mode (declared by app; runs after overlays, before universal grammar)
+        if matches!(self.mode, ModalMode::Capture) {
+            if let Some(spec) = self.app.capture(self.screen) {
+                if raw == "escape" {
+                    let screen_num = self
+                        .screens
+                        .iter()
+                        .position(|s| s.id == self.screen)
+                        .map_or(1, |i| i + 1);
+                    self.capture_suspended = true;
+                    self.mode = ModalMode::quiescent();
+                    self.status_msg = format!("Capture suspended (SPC {screen_num} to re-arm)");
+                    cx.notify();
+                    return;
+                }
+                if raw == "d" && ks.modifiers.control {
+                    self.scroll_capture_half_page(spec.scroll_target_id(), 1.0, cx);
+                    return;
+                }
+                if raw == "u" && ks.modifiers.control {
+                    self.scroll_capture_half_page(spec.scroll_target_id(), -1.0, cx);
+                    return;
+                }
+                let ch = Self::printable_char(ks);
+                if ch == Some('J') {
+                    if let Some(cid) = spec.scroll_target_id() {
+                        self.scroll_content_by(cid, 64.0, cx);
+                    }
+                    return;
+                }
+                if ch == Some('K') {
+                    if let Some(cid) = spec.scroll_target_id() {
+                        self.scroll_content_by(cid, -64.0, cx);
+                    }
+                    return;
+                }
+                let cap_key = match (raw, ch) {
+                    ("enter" | "return", _) => Some(CaptureKey::Enter),
+                    ("backspace", _) => Some(CaptureKey::Backspace),
+                    _ if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+                        ch.map(CaptureKey::Char)
+                    }
+                    _ => None,
+                };
+                if let Some(ck) = cap_key
+                    && let Some(binding) = spec.lookup(ck)
+                {
+                    let msg = binding.msg.clone();
+                    self.dispatch_app_msg(msg, cx);
+                }
+                return;
+            }
+            self.mode = ModalMode::quiescent();
+        }
+
         // 7. Visual mode on tables
         if let ModalMode::UiVisual { anchor } = self.mode {
             let ch = Self::printable_char(ks);
             match (raw, ch) {
                 ("escape", _) | (_, Some('v' | 'V')) => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                 }
                 ("enter" | "return", _) => {
                     let vkeys = self.current_visual_keys();
@@ -2210,7 +2302,7 @@ impl<A: ModalApp> ModalShell<A> {
                         }
                         self.status_msg = format!("Kept {} row(s) selected", sel.len());
                     }
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                 }
                 ("down", _) | (_, Some('j')) => {
                     self.move_directional(Dir2D::Down, 1, cx);
@@ -2258,7 +2350,7 @@ impl<A: ModalApp> ModalShell<A> {
                     {
                         self.dispatch_app_msg(msg, cx);
                     }
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                 }
                 _ => {
                     self.mode = ModalMode::UiVisual { anchor };
@@ -2279,7 +2371,7 @@ impl<A: ModalApp> ModalShell<A> {
             match chord {
                 PendingUiChord::Leader(path) => {
                     if raw == "escape" {
-                        self.mode = ModalMode::quiescent();
+                        self.mode = self.rest_mode();
                     } else {
                         let tok = if raw == "space" {
                             "space".to_owned()
@@ -2294,7 +2386,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
                 PendingUiChord::LocalLeader(_) => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     if let Some(c) = ch {
                         match c {
                             '?' => self.open_help_overlay(cx),
@@ -2331,7 +2423,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
                 PendingUiChord::HintVerb => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     match ch {
                         Some('y') => self.start_hints(HintAction::Yank, cx),
                         Some('x') => self.start_hints(HintAction::ToggleMark, cx),
@@ -2342,7 +2434,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
                 PendingUiChord::GotoG => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     match ch {
                         Some('g') => {
                             if let Some(tid) = self.active_table_id()
@@ -2360,7 +2452,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
                 PendingUiChord::ScrollOrFoldZ => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     let align = match ch {
                         Some('z') => Some(ScrollAlign::Center),
                         Some('t') => Some(ScrollAlign::Top),
@@ -2392,13 +2484,13 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
                 PendingUiChord::Yank => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     if ch == Some('y') {
                         self.yank_focused_or_selection(cx);
                     }
                 }
                 PendingUiChord::Delete => {
-                    self.mode = ModalMode::quiescent();
+                    self.mode = self.rest_mode();
                     if ch == Some('d')
                         && let Some(ctrl) = self.focused_control().cloned()
                     {
@@ -2425,7 +2517,7 @@ impl<A: ModalApp> ModalShell<A> {
                         }
                     }
                 }
-                _ => self.mode = ModalMode::quiescent(),
+                _ => self.mode = self.rest_mode(),
             }
             cx.notify();
             return;
@@ -2459,7 +2551,7 @@ impl<A: ModalApp> ModalShell<A> {
                         sel.clear();
                     }
                 }
-                self.mode = ModalMode::quiescent();
+                self.mode = self.rest_mode();
             }
             ("space", _) | (_, Some(' ')) => {
                 self.mode = ModalMode::UiNormal {
@@ -2534,19 +2626,19 @@ impl<A: ModalApp> ModalShell<A> {
                 };
             }
             ("left", _) | (_, Some('h')) => {
-                self.mode = ModalMode::quiescent();
+                self.mode = self.rest_mode();
                 self.move_directional(Dir2D::Left, count.unwrap_or(1), cx);
             }
             ("down", _) | (_, Some('j')) => {
-                self.mode = ModalMode::quiescent();
+                self.mode = self.rest_mode();
                 self.move_directional(Dir2D::Down, count.unwrap_or(1), cx);
             }
             ("up", _) | (_, Some('k')) => {
-                self.mode = ModalMode::quiescent();
+                self.mode = self.rest_mode();
                 self.move_directional(Dir2D::Up, count.unwrap_or(1), cx);
             }
             ("right", _) | (_, Some('l')) => {
-                self.mode = ModalMode::quiescent();
+                self.mode = self.rest_mode();
                 self.move_directional(Dir2D::Right, count.unwrap_or(1), cx);
             }
             (_, Some('J')) => {
@@ -2828,6 +2920,7 @@ impl<A: ModalApp> ModalShell<A> {
             ModalMode::Command { .. } => "Command",
             ModalMode::Resize { .. } => "Resize",
             ModalMode::VimEdit { .. } => "VimEdit",
+            ModalMode::Capture => "Capture",
         }
         .to_owned();
         let active_hints: HashMap<String, String> = self
@@ -2914,11 +3007,75 @@ impl<A: ModalApp> ModalShell<A> {
                 keys.sort();
                 keys
             },
+            capture: if matches!(self.mode, ModalMode::Capture) {
+                self.app
+                    .capture(self.screen)
+                    .map(|spec| CaptureObservation {
+                        id: spec.id().to_owned(),
+                        legend: spec.legend(),
+                    })
+            } else {
+                None
+            },
+            capture_suspended: self.capture_suspended,
             status_msg: self.status_msg.clone(),
             invariants_ok,
             invariant_errors,
             app: self.app.observe(),
         }
+    }
+
+    fn render_capture_bar(&self, spec: &CaptureSpec<A::Msg>, cx: &App) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let mut items = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0));
+        for (k, lbl) in spec.legend() {
+            items = items.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(SableKbd::new(k))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(colors.fg)
+                            .whitespace_nowrap()
+                            .child(lbl),
+                    ),
+            );
+        }
+        let scroll_hint = if spec.scroll_target_id().is_some() {
+            "J/K · C-d/u scroll · Esc suspend"
+        } else {
+            "Esc suspend"
+        };
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(12.0))
+            .py(px(6.0))
+            .bg(colors.surface)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(items)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(colors.fg_muted)
+                    .whitespace_nowrap()
+                    .child(scroll_hint),
+            )
+            .into_any_element()
     }
 
     fn render_split_divider(&self, axis: SplitAxis, slot: SplitSlot, cx: &App) -> AnyElement {
@@ -4407,10 +4564,15 @@ impl<A: ModalApp> Render for ModalShell<A> {
             format!("{reg_preview} · {}", self.active_pane.label()),
         );
 
-        let shell = SableAppShell::new()
+        let mut shell = SableAppShell::new()
             .toolbar(toolbar)
             .statusbar(statusbar)
             .child(row);
+        if matches!(self.mode, ModalMode::Capture)
+            && let Some(spec) = self.app.capture(self.screen)
+        {
+            shell = shell.capture_bar(self.render_capture_bar(&spec, cx));
+        }
         let v_key = view.clone();
         let root_fg = cx.theme().colors.fg;
         let mut root = div()

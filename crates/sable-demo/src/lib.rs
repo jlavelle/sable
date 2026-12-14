@@ -58,6 +58,10 @@ pub enum DemoMsg {
     ToggleObsErrors,
     YankTelemetry,
     InspectLog(String),
+    ReviewRate(&'static str),
+    ReviewPrev,
+    ReviewOpenNote,
+    ReviewSetNote(String),
     Noop,
 }
 
@@ -90,6 +94,9 @@ pub struct DemoApp {
     focused_service: &'static str,
     obs_logs: Vec<ObsLogRow>,
     pub obs_errors_only: bool,
+    review_idx: usize,
+    review_ratings: Vec<(String, &'static str)>,
+    review_note: String,
 }
 
 impl Default for DemoApp {
@@ -123,6 +130,9 @@ impl Default for DemoApp {
             focused_service: "gateway",
             obs_logs: initial_obs_logs(),
             obs_errors_only: false,
+            review_idx: 0,
+            review_ratings: Vec::new(),
+            review_note: String::new(),
         }
     }
 }
@@ -427,6 +437,13 @@ impl ModalApp for DemoApp {
                 has_sidebar: false,
                 default_bottom_open: true,
             },
+            ScreenSpec {
+                id: AppScreen::Review,
+                slug: "review",
+                title: "Rapid Review",
+                has_sidebar: false,
+                default_bottom_open: false,
+            },
         ]
     }
 
@@ -435,6 +452,7 @@ impl ModalApp for DemoApp {
             AppScreen::Triage => Some("triage:row:PR-418"),
             AppScreen::Configurator => Some("form:slug"),
             AppScreen::Observability => Some("obs:card:gateway"),
+            AppScreen::Review => Some("review:approve"),
         }
     }
 
@@ -458,8 +476,38 @@ impl ModalApp for DemoApp {
                 let _ = km.bind('f', "Toggle warn/error logs", DemoMsg::ToggleObsErrors);
                 let _ = km.bind('y', "Yank telemetry JSON", DemoMsg::YankTelemetry);
             }
+            AppScreen::Review => {
+                let _ = km.bind('n', "Edit review note", DemoMsg::ReviewOpenNote);
+            }
         }
         km
+    }
+
+    fn capture(&self, screen: Self::Screen) -> Option<CaptureSpec<Self::Msg>> {
+        if screen != AppScreen::Review {
+            return None;
+        }
+        let pr_id = self
+            .triage_items
+            .get(self.review_idx)
+            .map(|i| i.id.as_str())
+            .unwrap_or("done");
+        let mut spec = CaptureSpec::new(format!("review:{pr_id}"));
+        let _ = spec.bind(
+            CaptureKey::Char('a'),
+            "Approve",
+            DemoMsg::ReviewRate("approve"),
+        );
+        let _ = spec.bind(
+            CaptureKey::Char('r'),
+            "Request changes",
+            DemoMsg::ReviewRate("changes"),
+        );
+        let _ = spec.bind(CaptureKey::Char('s'), "Skip", DemoMsg::ReviewRate("skip"));
+        let _ = spec.bind(CaptureKey::Char('n'), "Note", DemoMsg::ReviewOpenNote);
+        let _ = spec.bind(CaptureKey::Backspace, "Previous", DemoMsg::ReviewPrev);
+        spec.scroll_target("review-code");
+        Some(spec)
     }
 
     fn on_delete_selected(&self, table_id: &'static str, keys: &[String]) -> Option<Self::Msg> {
@@ -783,6 +831,32 @@ impl ModalApp for DemoApp {
                     };
                     ctx.push_overlay(OverlayId::new("drawer:log"), OverlaySpec::Drawer(spec));
                 }
+            }
+            DemoMsg::ReviewRate(verdict) => {
+                if let Some(item) = self.triage_items.get(self.review_idx) {
+                    let id = item.id.clone();
+                    self.review_ratings.retain(|(k, _)| k != &id);
+                    self.review_ratings.push((id.clone(), verdict));
+                    if self.review_idx + 1 < self.triage_items.len() {
+                        self.review_idx += 1;
+                    }
+                    ctx.set_status(format!("Rated {id} -> {verdict}"));
+                }
+            }
+            DemoMsg::ReviewPrev => {
+                if self.review_idx > 0 {
+                    self.review_idx -= 1;
+                    ctx.set_status("Moved to previous review item");
+                }
+            }
+            DemoMsg::ReviewOpenNote => {
+                ctx.set_bottom_visible(true);
+                ctx.enter_vim_field("review:note");
+            }
+            DemoMsg::ReviewSetNote(val) => {
+                self.review_note = val;
+                ctx.set_bottom_visible(false);
+                ctx.set_status("Saved review note");
             }
             DemoMsg::Noop => {}
         }
@@ -1150,6 +1224,63 @@ impl ModalApp for DemoApp {
                     SableElement::grid(3, cards),
                 ]))
             }
+            AppScreen::Review => {
+                let item = self
+                    .triage_items
+                    .get(self.review_idx)
+                    .or_else(|| self.triage_items.first());
+                let (hdr, title, body_code) = match item {
+                    Some(pr) => {
+                        let mut lines = Vec::new();
+                        for rep in 0..4 {
+                            lines.push(format!("// chunk {}: {} ({})", rep + 1, pr.id, pr.branch));
+                            for l in pr.diff.lines() {
+                                lines.push(l.to_owned());
+                            }
+                            lines.push(String::new());
+                        }
+                        (
+                            format!(
+                                "RAPID REVIEW · {}/{} · {}",
+                                self.review_idx + 1,
+                                self.triage_items.len(),
+                                pr.id
+                            ),
+                            pr.title.clone(),
+                            lines.join("\n"),
+                        )
+                    }
+                    None => ("RAPID REVIEW".into(), "Queue empty".into(), String::new()),
+                };
+                let actions = SableElement::row(vec![
+                    ui.styled_action_button(
+                        "review:approve",
+                        "Approve (a)",
+                        ButtonStyle::Primary,
+                        None,
+                        DemoMsg::ReviewRate("approve"),
+                    ),
+                    ui.action_button(
+                        "review:changes",
+                        "Request changes (r)",
+                        None,
+                        DemoMsg::ReviewRate("changes"),
+                    ),
+                    ui.action_button("review:skip", "Skip (s)", None, DemoMsg::ReviewRate("skip")),
+                ]);
+                let scroll_body = ui.scroll_content(
+                    "review-code",
+                    SableElement::stack(vec![
+                        SableElement::text(title),
+                        SableElement::code_block("review-excerpt", body_code),
+                    ]),
+                );
+                SableElement::padded_fill(SableElement::fill_stack(vec![
+                    ui.section_header(hdr, "CAPTURE: a/r/s rate · n note · J/K C-d/u scroll"),
+                    actions,
+                    scroll_body,
+                ]))
+            }
         }
     }
 
@@ -1443,6 +1574,18 @@ impl ModalApp for DemoApp {
                     detail,
                 ])))
             }
+            (AppScreen::Review, PaneId::Bottom) => {
+                Some(SableElement::padded(SableElement::stack(vec![
+                    ui.section_header("REVIEW NOTE", "RET commit · Esc exit back to capture"),
+                    ui.vim_field(
+                        "review:note",
+                        "Review note",
+                        &self.review_note,
+                        false,
+                        DemoMsg::ReviewSetNote,
+                    ),
+                ])))
+            }
             (_, PaneId::Main) => Some(self.view(screen, ui)),
             _ => None,
         }
@@ -1467,6 +1610,10 @@ impl ModalApp for DemoApp {
             "env_keys": env_keys,
             "approved_ids": approved_ids,
             "first_pr_title": self.triage_items.first().map(|i| i.title.as_str()).unwrap_or(""),
+            "review_idx": self.review_idx,
+            "review_rated_count": self.review_ratings.len(),
+            "review_last_rating": self.review_ratings.last().map(|(_, v)| *v),
+            "review_note": self.review_note,
         })
     }
 }

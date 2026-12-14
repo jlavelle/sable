@@ -77,6 +77,7 @@ pub enum AppScreen {
     Triage,
     Configurator,
     Observability,
+    Review,
 }
 
 impl fmt::Display for AppScreen {
@@ -85,18 +86,25 @@ impl fmt::Display for AppScreen {
             Self::Triage => f.write_str("Triage"),
             Self::Configurator => f.write_str("Configurator"),
             Self::Observability => f.write_str("Observability"),
+            Self::Review => f.write_str("Review"),
         }
     }
 }
 
 impl AppScreen {
-    pub const ALL: [Self; 3] = [Self::Triage, Self::Configurator, Self::Observability];
+    pub const ALL: [Self; 4] = [
+        Self::Triage,
+        Self::Configurator,
+        Self::Observability,
+        Self::Review,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Triage => "triage",
             Self::Configurator => "form",
             Self::Observability => "obs",
+            Self::Review => "review",
         }
     }
 
@@ -105,6 +113,7 @@ impl AppScreen {
             Self::Triage => "1 · PR & Deploy Triage",
             Self::Configurator => "2 · Service Config Form",
             Self::Observability => "3 · Observability Grid",
+            Self::Review => "4 · Rapid Review",
         }
     }
 
@@ -112,15 +121,17 @@ impl AppScreen {
         match self {
             Self::Triage => Self::Configurator,
             Self::Configurator => Self::Observability,
-            Self::Observability => Self::Triage,
+            Self::Observability => Self::Review,
+            Self::Review => Self::Triage,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Self::Triage => Self::Observability,
+            Self::Triage => Self::Review,
             Self::Configurator => Self::Triage,
             Self::Observability => Self::Configurator,
+            Self::Review => Self::Observability,
         }
     }
 }

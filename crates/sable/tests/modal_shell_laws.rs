@@ -1073,3 +1073,210 @@ fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
     assert!(!h.observe().bottom_split_visible);
     h.assert_invariants("after-bottom-closed");
 }
+
+#[test]
+fn capture_mode_dispatches_scrolls_suspends_rearms_and_passes_app_laws() {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum CapScreen {
+        Rate,
+        Browse,
+    }
+    impl fmt::Display for CapScreen {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Rate => f.write_str("rate"),
+                Self::Browse => f.write_str("browse"),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    enum CapMsg {
+        Score(u8),
+        Commit,
+        Back,
+        OpenNote,
+        SaveNote(String),
+        BumpSpecId,
+        Noop,
+    }
+
+    struct CapApp {
+        spec_epoch: usize,
+        events: Vec<String>,
+        note: String,
+    }
+
+    impl Default for CapApp {
+        fn default() -> Self {
+            Self {
+                spec_epoch: 1,
+                events: Vec::new(),
+                note: String::new(),
+            }
+        }
+    }
+
+    impl ModalApp for CapApp {
+        type Screen = CapScreen;
+        type Msg = CapMsg;
+
+        fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+            vec![
+                ScreenSpec {
+                    id: CapScreen::Rate,
+                    slug: "rate",
+                    title: "Rate",
+                    has_sidebar: false,
+                    default_bottom_open: false,
+                },
+                ScreenSpec {
+                    id: CapScreen::Browse,
+                    slug: "browse",
+                    title: "Browse",
+                    has_sidebar: false,
+                    default_bottom_open: false,
+                },
+            ]
+        }
+
+        fn local_keymap(&self, _: Self::Screen) -> LocalKeymap<Self::Msg> {
+            LocalKeymap::new()
+        }
+
+        fn capture(&self, screen: Self::Screen) -> Option<CaptureSpec<Self::Msg>> {
+            if screen != CapScreen::Rate {
+                return None;
+            }
+            let mut spec = CaptureSpec::new(format!("cap:{}", self.spec_epoch));
+            spec.bind(CaptureKey::Char('1'), "One", CapMsg::Score(1))
+                .unwrap();
+            spec.bind(CaptureKey::Enter, "Commit", CapMsg::Commit)
+                .unwrap();
+            spec.bind(CaptureKey::Backspace, "Back", CapMsg::Back)
+                .unwrap();
+            spec.bind(CaptureKey::Char('n'), "Note", CapMsg::OpenNote)
+                .unwrap();
+            spec.scroll_target("cap-body");
+            Some(spec)
+        }
+
+        fn update(&mut self, msg: Self::Msg, ctx: &mut ShellCtx<Self::Screen, Self::Msg>) {
+            match msg {
+                CapMsg::Score(n) => self.events.push(format!("score:{n}")),
+                CapMsg::Commit => self.events.push("commit".into()),
+                CapMsg::Back => self.events.push("back".into()),
+                CapMsg::OpenNote => {
+                    ctx.set_bottom_visible(true);
+                    ctx.enter_vim_field("cap:note");
+                }
+                CapMsg::SaveNote(val) => {
+                    self.note = val;
+                    ctx.set_bottom_visible(false);
+                }
+                CapMsg::BumpSpecId => {
+                    self.spec_epoch += 1;
+                }
+                CapMsg::Noop => {}
+            }
+        }
+
+        fn view(&self, screen: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement {
+            match screen {
+                CapScreen::Rate => {
+                    let mut lines = Vec::new();
+                    for i in 1..=50 {
+                        lines.push(SableElement::text(format!("Capture body line {i:02}")));
+                    }
+                    SableElement::fill_stack(vec![
+                        ui.action_button("cap:noop", "Noop", None, CapMsg::Noop),
+                        ui.scroll_content("cap-body", SableElement::stack(lines)),
+                    ])
+                }
+                CapScreen::Browse => ui.action_button("browse:noop", "Browse", None, CapMsg::Noop),
+            }
+        }
+
+        fn view_pane(
+            &self,
+            screen: Self::Screen,
+            pane: PaneId,
+            ui: &mut UiFrame<'_, Self::Msg>,
+        ) -> Option<SableElement> {
+            match (screen, pane) {
+                (CapScreen::Rate, PaneId::Bottom) => {
+                    Some(ui.vim_field("cap:note", "Note", &self.note, false, CapMsg::SaveNote))
+                }
+                (_, PaneId::Main) => Some(self.view(screen, ui)),
+                _ => None,
+            }
+        }
+
+        fn observe(&self) -> serde_json::Value {
+            json!({ "events": self.events, "note": self.note })
+        }
+    }
+
+    let mut h = ShellTestHarness::with_size(
+        CapApp::default(),
+        gpui::size(gpui::px(800.0), gpui::px(360.0)),
+    );
+    let boot = h.observe();
+    assert_eq!(boot.mode_kind, "Capture");
+    assert_eq!(boot.mode_badge, "CAPTURE");
+    assert!(!boot.capture_suspended);
+    let cap = boot.capture.expect("capture observation present");
+    assert_eq!(cap.id, "cap:1");
+    assert_eq!(cap.legend[0], ("1".into(), "One".into()));
+
+    // Bound keys dispatch; unbound keys (?, j, space) are dropped without opening overlays.
+    h.keystrokes("1 enter backspace ? j space");
+    let obs = h.observe();
+    assert_eq!(obs.mode_kind, "Capture");
+    assert!(obs.overlay_stack.is_empty());
+    assert_eq!(obs.app["events"], json!(["score:1", "commit", "back"]));
+
+    // Scroll keys scroll the declared target clip.
+    h.keystrokes("ctrl-d shift-j");
+    let scrolled = h.observe().content_scroll["cap-body"].offset_px;
+    assert!(scrolled > 100.0, "expected scroll > 100px, got {scrolled}");
+    h.keystrokes("shift-k");
+    let scrolled_up = h.observe().content_scroll["cap-body"].offset_px;
+    assert!(
+        scrolled_up < scrolled,
+        "K must scroll up: before={scrolled} after={scrolled_up}"
+    );
+
+    // Entering a VimField from capture and exiting returns to Capture via rest_mode().
+    h.keystrokes("n");
+    assert_eq!(h.observe().mode_kind, "VimEdit");
+    h.keystrokes("i");
+    h.simulate_input("ok");
+    h.keystrokes("escape enter");
+    assert_eq!(h.observe().app["note"].as_str(), Some("ok"));
+    assert_eq!(h.observe().mode_kind, "Capture");
+
+    // Esc suspends capture; SPC 1 (same screen) re-arms it.
+    h.keystrokes("escape");
+    let susp = h.observe();
+    assert_eq!(susp.mode_kind, "UiNormal");
+    assert!(susp.capture_suspended);
+    assert!(susp.capture.is_none());
+
+    h.keystrokes("space 1");
+    assert_eq!(h.observe().mode_kind, "Capture");
+    assert!(!h.observe().capture_suspended);
+
+    // Spec id change re-arms capture even while suspended.
+    h.keystrokes("escape");
+    assert!(h.observe().capture_suspended);
+    h.update_shell(|s, cx| s.dispatch_app_msg(CapMsg::BumpSpecId, cx));
+    h.run_frame();
+    let rearmed = h.observe();
+    assert_eq!(rearmed.mode_kind, "Capture");
+    assert!(!rearmed.capture_suspended);
+    assert_eq!(rearmed.capture.unwrap().id, "cap:2");
+
+    // Generic verify_app_laws must pass for an app declaring capture on its initial screen.
+    verify_app_laws::<CapApp>();
+}
