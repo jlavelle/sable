@@ -10,6 +10,7 @@ use std::{
     fmt::{self, Display},
     hash::Hash,
     marker::PhantomData,
+    ops::RangeInclusive,
     rc::Rc,
 };
 
@@ -232,6 +233,73 @@ impl Display for FrameError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeBlockOptions {
+    pub title: Option<String>,
+    pub first_line: usize,
+    pub marked_lines: Vec<RangeInclusive<usize>>,
+}
+
+impl Default for CodeBlockOptions {
+    fn default() -> Self {
+        Self {
+            title: None,
+            first_line: 1,
+            marked_lines: Vec::new(),
+        }
+    }
+}
+
+impl CodeBlockOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn first_line(mut self, first_line: usize) -> Self {
+        self.first_line = first_line.max(1);
+        self
+    }
+
+    pub fn mark_lines(mut self, range: RangeInclusive<usize>) -> Self {
+        self.marked_lines.push(range);
+        self
+    }
+
+    pub fn marked_lines(mut self, ranges: impl IntoIterator<Item = RangeInclusive<usize>>) -> Self {
+        self.marked_lines.extend(ranges);
+        self
+    }
+}
+
+pub fn code_gutter_digits(first_line: usize, line_count: usize) -> usize {
+    let first = first_line.max(1);
+    let last = if line_count == 0 {
+        first
+    } else {
+        first.saturating_add(line_count - 1)
+    };
+    let mut n = last;
+    let mut digits = 1usize;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits.max(2)
+}
+
+pub fn code_gutter_width_px(first_line: usize, line_count: usize) -> f32 {
+    code_gutter_digits(first_line, line_count) as f32 * 7.5 + 5.0
+}
+
+pub fn is_line_marked(line_no: usize, marked_ranges: &[RangeInclusive<usize>]) -> bool {
+    marked_ranges.iter().any(|r| r.contains(&line_no))
+}
+
 pub(crate) fn content_clip_id(id: &str) -> String {
     format!("clip:content:{id}")
 }
@@ -439,23 +507,35 @@ impl SableElement {
     }
 
     pub fn code_block(_id: impl Into<String>, content: impl Into<String>) -> Self {
-        Self::code_block_inner(None, content.into())
+        Self::code_block_inner(CodeBlockOptions::default(), content.into())
     }
 
     pub fn code_block_titled(title: impl Into<String>, content: impl Into<String>) -> Self {
-        Self::code_block_inner(Some(title.into()), content.into())
+        Self::code_block_inner(CodeBlockOptions::new().title(title), content.into())
     }
 
-    fn code_block_inner(title: Option<String>, content: String) -> Self {
+    pub fn code_block_with_options(
+        _id: impl Into<String>,
+        content: impl Into<String>,
+        options: CodeBlockOptions,
+    ) -> Self {
+        Self::code_block_inner(options, content.into())
+    }
+
+    fn code_block_inner(options: CodeBlockOptions, content: String) -> Self {
         #[derive(IntoElement)]
         struct ThemedCodeBlock {
-            title: Option<String>,
+            options: CodeBlockOptions,
             content: String,
         }
         impl RenderOnce for ThemedCodeBlock {
             fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
                 let colors = &cx.theme().colors;
                 let mono = cx.theme().metrics.font_mono.clone();
+                let first_line = self.options.first_line.max(1);
+                let lines: Vec<&str> = self.content.lines().collect();
+                let digits = code_gutter_digits(first_line, lines.len());
+                let gutter_w = code_gutter_width_px(first_line, lines.len());
                 let mut root = div()
                     .w_full()
                     .rounded(px(6.0))
@@ -465,7 +545,7 @@ impl SableElement {
                     .flex()
                     .flex_col()
                     .gap(px(2.0));
-                if let Some(t) = self.title {
+                if let Some(t) = self.options.title {
                     root = root.child(
                         div()
                             .pb(px(4.0))
@@ -476,38 +556,49 @@ impl SableElement {
                             .child(t),
                     );
                 }
-                for (idx, line) in self.content.lines().enumerate() {
-                    root = root.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_start()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .w(px(20.0))
-                                    .flex_shrink_0()
-                                    .font_family(mono.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(colors.fg_muted)
-                                    .child(format!("{:>2}", idx + 1)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(mono.clone())
-                                    .text_size(px(11.0))
-                                    .text_color(colors.fg)
-                                    .child(line.to_owned()),
-                            ),
-                    );
+                for (idx, line) in lines.into_iter().enumerate() {
+                    let line_no = first_line.saturating_add(idx);
+                    let marked = is_line_marked(line_no, &self.options.marked_lines);
+                    let mut row = div()
+                        .w_full()
+                        .px(px(4.0))
+                        .py(px(0.5))
+                        .rounded(px(2.0))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w(px(gutter_w))
+                                .flex_shrink_0()
+                                .font_family(mono.clone())
+                                .text_size(px(10.5))
+                                .text_color(if marked {
+                                    colors.accent
+                                } else {
+                                    colors.fg_muted
+                                })
+                                .child(format!("{line_no:>digits$}")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono.clone())
+                                .text_size(px(11.0))
+                                .text_color(if marked { colors.fg_strong } else { colors.fg })
+                                .child(line.to_owned()),
+                        );
+                    if marked {
+                        row = row.bg(colors.accent.alpha(0.14));
+                    }
+                    root = root.child(row);
                 }
                 root
             }
         }
-        Self(ThemedCodeBlock { title, content }.into_any_element())
+        Self(ThemedCodeBlock { options, content }.into_any_element())
     }
 
     pub fn field(label: impl Into<String>, hint: Option<&str>, child: SableElement) -> Self {
@@ -3376,12 +3467,13 @@ pub mod prelude {
         core::sable_match,
         framework::{
             ButtonStyle, CaptureBinding, CaptureError, CaptureKey, CaptureObservation, CaptureSpec,
-            Closed, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec,
-            DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FrameError,
-            InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp, ModalItem, OverlayId,
-            OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone, ScreenSpec, ShellCtx,
-            ShellEffect, ShellObservation, Subscription, TableColumn, TableScrollInfo, TableSpec,
-            UiFrame, YankFormat, YankPayload, YankSpec, format_bounded_digest,
+            Closed, CodeBlockOptions, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId,
+            CustomModalSpec, DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec,
+            FrameError, InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp,
+            ModalItem, OverlayId, OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone,
+            ScreenSpec, ShellCtx, ShellEffect, ShellObservation, Subscription, TableColumn,
+            TableScrollInfo, TableSpec, UiFrame, YankFormat, YankPayload, YankSpec,
+            code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
         },
         shell::{PaneId, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
     };

@@ -1272,7 +1272,17 @@ impl ModalApp for DemoApp {
                     "review-code",
                     SableElement::stack(vec![
                         SableElement::text(title),
-                        SableElement::code_block("review-excerpt", body_code),
+                        SableElement::code_block_with_options(
+                            "review-excerpt",
+                            body_code,
+                            CodeBlockOptions::new()
+                                .title(
+                                    item.map(|p| format!("{}.rs", p.service))
+                                        .unwrap_or_else(|| "excerpt.rs".into()),
+                                )
+                                .first_line(96)
+                                .mark_lines(98..=103),
+                        ),
                     ]),
                 );
                 SableElement::padded_fill(SableElement::fill_stack(vec![

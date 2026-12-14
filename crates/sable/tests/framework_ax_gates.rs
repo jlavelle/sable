@@ -5,7 +5,7 @@ use sable::{
     framework::{
         CaptureError, CaptureKey, CaptureSpec, FrameError, KeymapError, LocalKeymap, ModalItem,
         PickerSpec, ShellObservation, TableColumn, TableSpec, UiFrame, YankPayload,
-        format_bounded_digest,
+        code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
     },
     shell::{PaneId, SelectionSet, SortDir, SplitLayout},
 };
@@ -272,6 +272,34 @@ fn capture_spec_rejects_reserved_and_duplicate_keys() {
             .unwrap_err(),
         CaptureError::Duplicate
     );
+}
+
+#[test]
+fn code_block_gutter_width_scales_with_largest_line_number() {
+    assert_eq!(code_gutter_digits(1, 0), 2);
+    assert_eq!(code_gutter_digits(1, 99), 2);
+    assert_eq!(code_gutter_width_px(1, 99), 20.0);
+
+    // Crossing 99 -> 100 widens the gutter to 3 digits.
+    assert_eq!(code_gutter_digits(96, 5), 3);
+    assert_eq!(code_gutter_width_px(96, 5), 27.5);
+
+    // 4-digit excerpt starting at 995 with 10 lines reaches 1004.
+    assert_eq!(code_gutter_digits(995, 10), 4);
+    assert_eq!(code_gutter_width_px(995, 10), 35.0);
+}
+
+#[test]
+fn code_block_line_marking_checks_inclusive_absolute_ranges() {
+    let ranges = [100..=105, 120..=120];
+    assert!(!is_line_marked(99, &ranges));
+    assert!(is_line_marked(100, &ranges));
+    assert!(is_line_marked(103, &ranges));
+    assert!(is_line_marked(105, &ranges));
+    assert!(!is_line_marked(106, &ranges));
+    assert!(is_line_marked(120, &ranges));
+    assert!(!is_line_marked(121, &ranges));
+    assert!(!is_line_marked(100, &[]));
 }
 
 #[test]
