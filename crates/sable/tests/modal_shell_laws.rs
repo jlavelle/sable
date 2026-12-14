@@ -753,3 +753,137 @@ fn ex_theme_with_a_name_selects_that_theme() {
 fn law_test_app_passes_generic_verify_app_laws() {
     verify_app_laws::<LawTestApp>();
 }
+
+#[test]
+fn subscription_applies_in_order_closes_on_removal_and_restarts_on_rekey() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum SubScreen {
+        Main,
+    }
+    impl fmt::Display for SubScreen {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("main")
+        }
+    }
+
+    #[derive(Clone)]
+    enum SubMsg {
+        Event(u32),
+        SetKey(Option<String>),
+        Noop,
+    }
+
+    struct SubApp {
+        key: Option<String>,
+        received: Vec<u32>,
+        starts: Arc<AtomicUsize>,
+        emitter_tx: Arc<Mutex<mpsc::Sender<Emitter<u32>>>>,
+    }
+
+    impl ModalApp for SubApp {
+        type Screen = SubScreen;
+        type Msg = SubMsg;
+
+        fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+            vec![ScreenSpec {
+                id: SubScreen::Main,
+                slug: "main",
+                title: "Main",
+                has_sidebar: false,
+                default_bottom_open: false,
+            }]
+        }
+
+        fn local_keymap(&self, _: Self::Screen) -> LocalKeymap<Self::Msg> {
+            LocalKeymap::new()
+        }
+
+        fn subscriptions(&self) -> Vec<Subscription<Self::Msg>> {
+            let Some(key) = self.key.clone() else {
+                return Vec::new();
+            };
+            let starts = Arc::clone(&self.starts);
+            let tx = Arc::clone(&self.emitter_tx);
+            vec![Subscription::thread(
+                key,
+                move |emitter: Emitter<u32>| {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    let _ = tx.lock().unwrap().send(emitter);
+                },
+                SubMsg::Event,
+            )]
+        }
+
+        fn update(&mut self, msg: Self::Msg, _ctx: &mut ShellCtx<Self::Screen, Self::Msg>) {
+            match msg {
+                SubMsg::Event(v) => self.received.push(v),
+                SubMsg::SetKey(next) => self.key = next,
+                SubMsg::Noop => {}
+            }
+        }
+
+        fn view(&self, _: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement {
+            ui.action_button("sub:noop", "Noop", None, SubMsg::Noop)
+        }
+
+        fn observe(&self) -> serde_json::Value {
+            json!({ "received": self.received })
+        }
+    }
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (emitter_tx, emitter_rx) = mpsc::channel::<Emitter<u32>>();
+    let app = SubApp {
+        key: Some("feed:v1".into()),
+        received: Vec::new(),
+        starts: Arc::clone(&starts),
+        emitter_tx: Arc::new(Mutex::new(emitter_tx)),
+    };
+    let mut h = ShellTestHarness::new(app);
+    assert_eq!(h.observe().subscriptions, vec!["feed:v1"]);
+
+    let emitter_v1 = emitter_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("v1 emitter");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(!emitter_v1.is_closed());
+
+    emitter_v1.emit(10).expect("emit 10");
+    emitter_v1.emit(20).expect("emit 20");
+    emitter_v1.emit(30).expect("emit 30");
+    h.run_frame();
+    assert_eq!(h.observe().app["received"], json!([10, 20, 30]));
+
+    // Unchanged key must not restart the subscription thread.
+    h.update_shell(|s, cx| s.dispatch_app_msg(SubMsg::Noop, cx));
+    h.run_frame();
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(h.observe().subscriptions, vec!["feed:v1"]);
+
+    // Removing the key closes the channel; subsequent emit fails and nothing is applied.
+    h.update_shell(|s, cx| s.dispatch_app_msg(SubMsg::SetKey(None), cx));
+    h.run_frame();
+    assert!(h.observe().subscriptions.is_empty());
+    assert!(emitter_v1.is_closed());
+    assert_eq!(emitter_v1.emit(99), Err(Closed));
+    h.run_frame();
+    assert_eq!(h.observe().app["received"], json!([10, 20, 30]));
+
+    // Re-keying starts a fresh subscription thread and applies its payloads.
+    h.update_shell(|s, cx| s.dispatch_app_msg(SubMsg::SetKey(Some("feed:v2".into())), cx));
+    h.run_frame();
+    assert_eq!(h.observe().subscriptions, vec!["feed:v2"]);
+    let emitter_v2 = emitter_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("v2 emitter");
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    emitter_v2.emit(40).expect("emit 40");
+    h.run_frame();
+    assert_eq!(h.observe().app["received"], json!([10, 20, 30, 40]));
+}

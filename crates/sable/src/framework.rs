@@ -4,10 +4,12 @@
 //! validated `LocalKeymap`, and strict-clamping bounded AX digests.
 
 use std::{
+    any::Any,
     cmp::Ordering,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::{self, Display},
     hash::Hash,
+    marker::PhantomData,
     rc::Rc,
 };
 
@@ -2907,6 +2909,91 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed;
+
+impl Display for Closed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("subscription channel closed")
+    }
+}
+
+impl std::error::Error for Closed {}
+
+pub struct Emitter<P: Send + 'static> {
+    tx: async_channel::Sender<Box<dyn Any + Send>>,
+    _marker: PhantomData<fn(P)>,
+}
+
+impl<P: Send + 'static> Clone for Emitter<P> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<P: Send + 'static> Emitter<P> {
+    pub fn emit(&self, payload: P) -> Result<(), Closed> {
+        self.tx.send_blocking(Box::new(payload)).map_err(|_| Closed)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+}
+
+pub(crate) struct StartedSubscription<Msg> {
+    pub(crate) rx: async_channel::Receiver<Box<dyn Any + Send>>,
+    pub(crate) map: Box<dyn Fn(Box<dyn Any + Send>) -> Msg>,
+}
+
+pub struct Subscription<Msg> {
+    key: String,
+    start: Box<dyn FnOnce() -> StartedSubscription<Msg>>,
+}
+
+impl<Msg: 'static> Subscription<Msg> {
+    pub fn thread<P>(
+        key: impl Into<String>,
+        run: impl FnOnce(Emitter<P>) + Send + 'static,
+        map: impl Fn(P) -> Msg + 'static,
+    ) -> Self
+    where
+        P: Send + 'static,
+    {
+        let key = key.into();
+        let thread_name = format!("sable-sub:{key}");
+        let start = Box::new(move || {
+            let (tx, rx) = async_channel::unbounded::<Box<dyn Any + Send>>();
+            let emitter = Emitter {
+                tx,
+                _marker: PhantomData,
+            };
+            let _ = std::thread::Builder::new()
+                .name(thread_name)
+                .spawn(move || run(emitter));
+            let map: Box<dyn Fn(Box<dyn Any + Send>) -> Msg> = Box::new(move |raw| {
+                let payload = *raw
+                    .downcast::<P>()
+                    .expect("subscription emitter payload type mismatch");
+                map(payload)
+            });
+            StartedSubscription { rx, map }
+        });
+        Self { key, start }
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub(crate) fn start(self) -> StartedSubscription<Msg> {
+        (self.start)()
+    }
+}
+
 /// Core application trait hosted by `ModalShell<A>`. Applications never touch `gpui::FocusHandle`
 /// or top-level `on_key_down`; all universal modal interactions live in `ModalShell`.
 #[diagnostic::on_unimplemented(
@@ -2920,6 +3007,10 @@ pub trait ModalApp: Sized + 'static {
     fn screens(&self) -> Vec<ScreenSpec<Self::Screen>>;
     fn local_keymap(&self, screen: Self::Screen) -> LocalKeymap<Self::Msg>;
     fn ex_commands(&self) -> Vec<ExCommandSpec<Self::Msg>> {
+        Vec::new()
+    }
+
+    fn subscriptions(&self) -> Vec<Subscription<Self::Msg>> {
         Vec::new()
     }
 
@@ -2997,6 +3088,7 @@ pub struct ShellObservation {
     pub active_hints_count: usize,
     pub visible_target_count: usize,
     pub total_target_count: usize,
+    pub subscriptions: Vec<String>,
     pub status_msg: String,
     pub invariants_ok: bool,
     pub invariant_errors: Vec<String>,
@@ -3062,12 +3154,12 @@ pub mod prelude {
     pub use crate::{
         core::sable_match,
         framework::{
-            ButtonStyle, ConfirmOption, ConfirmSpec, ControlId, CustomModalSpec, DrawerField,
-            DrawerSpec, EditableRowActions, ExCommandSpec, FrameError, InlineCellEdit, KeymapError,
-            LocalBinding, LocalKeymap, ModalApp, ModalItem, OverlayId, OverlaySpec, PickerEntry,
-            PickerSpec, SableElement, SableTone, ScreenSpec, ShellCtx, ShellEffect,
-            ShellObservation, TableColumn, TableScrollInfo, TableSpec, UiFrame, YankFormat,
-            YankPayload, YankSpec, format_bounded_digest,
+            ButtonStyle, Closed, ConfirmOption, ConfirmSpec, ControlId, CustomModalSpec,
+            DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FrameError,
+            InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp, ModalItem, OverlayId,
+            OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone, ScreenSpec, ShellCtx,
+            ShellEffect, ShellObservation, Subscription, TableColumn, TableScrollInfo, TableSpec,
+            UiFrame, YankFormat, YankPayload, YankSpec, format_bounded_digest,
         },
         shell::{PaneId, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
     };

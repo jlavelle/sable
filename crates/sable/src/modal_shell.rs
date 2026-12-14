@@ -5,20 +5,25 @@
 //! `--control-sock` automation server.
 
 use std::{
+    any::Any,
     collections::{BTreeMap, HashMap, HashSet},
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixListener,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity,
     FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
-    deferred, div, point, px,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
+    WeakEntity, Window, deferred, div, point, px,
 };
 use sable_core::{
     core::{
@@ -93,6 +98,19 @@ struct ActiveOverlayBody<Msg: Clone + 'static> {
     picker_selected: usize,
 }
 
+struct ActiveSubscription {
+    _task: Task<()>,
+    rx: async_channel::Receiver<Box<dyn Any + Send>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveSubscription {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.rx.close();
+    }
+}
+
 pub struct ModalShell<A: ModalApp> {
     pub app: A,
     focus_handle: FocusHandle,
@@ -132,6 +150,7 @@ pub struct ModalShell<A: ModalApp> {
     pub status_msg: String,
     pub last_search: String,
     search_origin_focus: Option<FocusSnapshot>,
+    subscriptions: HashMap<String, ActiveSubscription>,
 }
 
 impl<A: ModalApp> Focusable for ModalShell<A> {
@@ -158,7 +177,7 @@ impl<A: ModalApp> ModalShell<A> {
         }
         let register_store = memory_register_store();
         let cell_editor = cx.new(|_| VimInputState::single_line("", register_store.clone()));
-        Self {
+        let mut shell = Self {
             app,
             focus_handle,
             ux: UxConfig::default(),
@@ -199,7 +218,10 @@ impl<A: ModalApp> ModalShell<A> {
                     .into(),
             last_search: String::new(),
             search_origin_focus: None,
-        }
+            subscriptions: HashMap::new(),
+        };
+        shell.reconcile_subscriptions(cx);
+        shell
     }
 
     pub fn focus_handle_clone(&self) -> FocusHandle {
@@ -327,12 +349,55 @@ impl<A: ModalApp> ModalShell<A> {
         out
     }
 
+    fn reconcile_subscriptions(&mut self, cx: &mut Context<Self>) {
+        let desired = self.app.subscriptions();
+        let desired_keys: HashSet<String> = desired.iter().map(|s| s.key().to_owned()).collect();
+        self.subscriptions.retain(|k, _| desired_keys.contains(k));
+        for sub in desired {
+            let key = sub.key().to_owned();
+            if self.subscriptions.contains_key(&key) {
+                continue;
+            }
+            let started = sub.start();
+            let rx_guard = started.rx.clone();
+            let rx = started.rx;
+            let map = started.map;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let cancelled_pump = Arc::clone(&cancelled);
+            let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                while let Ok(raw) = rx.recv().await {
+                    if cancelled_pump.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let msg = map(raw);
+                    let ok = this
+                        .update(cx, |shell, cx| {
+                            shell.dispatch_app_msg(msg, cx);
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            });
+            self.subscriptions.insert(
+                key,
+                ActiveSubscription {
+                    _task: task,
+                    rx: rx_guard,
+                    cancelled,
+                },
+            );
+        }
+    }
+
     pub fn dispatch_app_msg(&mut self, msg: A::Msg, cx: &mut Context<Self>) {
         let mut ctx = ShellCtx::with_snapshot(self.selection_snapshot(), self.focused_id.clone());
         self.app.update(msg, &mut ctx);
         for effect in ctx.drain_effects() {
             self.apply_effect(effect, cx);
         }
+        self.reconcile_subscriptions(cx);
         cx.notify();
     }
 
@@ -2765,6 +2830,11 @@ impl<A: ModalApp> ModalShell<A> {
             active_hints,
             visible_target_count,
             total_target_count: self.controls.len(),
+            subscriptions: {
+                let mut keys: Vec<String> = self.subscriptions.keys().cloned().collect();
+                keys.sort();
+                keys
+            },
             status_msg: self.status_msg.clone(),
             invariants_ok,
             invariant_errors,

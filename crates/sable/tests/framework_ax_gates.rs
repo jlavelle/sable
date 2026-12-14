@@ -107,6 +107,7 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
         active_hints_count: 0,
         visible_target_count: 10,
         total_target_count: 22,
+        subscriptions: Vec::new(),
         status_msg,
         invariants_ok: errors.is_empty(),
         invariant_errors: errors,
