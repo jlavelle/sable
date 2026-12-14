@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MANIFEST="$REPO_ROOT/Cargo.toml"
+
+echo "==> [1/7] cargo fmt --check"
+nix develop "$REPO_ROOT" -c cargo fmt --manifest-path "$MANIFEST" -- --check
+
+echo "==> [2/7] zero-GPUI wall: sable-demo reaches gpui only through sable (normal + dev + build deps)"
+nix develop "$REPO_ROOT" -c cargo metadata --manifest-path "$MANIFEST" --format-version 1 | python3 "$REPO_ROOT/scripts/check-zero-gpui"
+
+echo "==> [3/7] zero #[allow(disallowed_*)] escapes in crates/sable-demo/"
+if nix develop "$REPO_ROOT" -c rg -n 'allow\((clippy::)?disallowed' "$REPO_ROOT/crates/sable-demo/"; then
+  echo "FAIL: found disallowed lint suppression in crates/sable-demo/"
+  exit 1
+fi
+echo "PASS: zero disallowed-lint suppressions in crates/sable-demo/"
+
+echo "==> [4/7] cargo clippy --workspace --all-targets --features sable/testkit -- -D warnings"
+nix develop "$REPO_ROOT" -c cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets --features sable/testkit -- -D warnings
+
+echo "==> [5/7] cargo test --workspace + cargo test --doc (SKILL.md <= 2560B + compiles)"
+nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --workspace --features sable/testkit
+nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --doc
+
+echo "==> [6/7] ./scripts/check-compile-fail"
+"$REPO_ROOT/scripts/check-compile-fail"
+
+echo "==> [7/7] headless Sway: sable-drive --scenario demo-scenario.json --out screenshots/sable-demo"
+nix develop "$REPO_ROOT" -c cargo build --manifest-path "$MANIFEST" -p sable-demo
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/headless-sway" "$REPO_ROOT/scripts/sable-drive" --scenario "$REPO_ROOT/scripts/demo-scenario.json" --out "$REPO_ROOT/screenshots/sable-demo"
+
+echo "ALL 7/7 SABLE AX & QUALITY GATES PASSED!"

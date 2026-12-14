@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Runs COMMAND against a private headless Sway session with its own runtime directory
+# and IPC socket, so it never touches the caller's compositor, and stops Sway on exit.
+set -euo pipefail
+
+if [ $# -eq 0 ]; then
+  echo "usage: scripts/headless-sway COMMAND [ARGS...]" >&2
+  exit 2
+fi
+
+runtime="$(mktemp -d "${TMPDIR:-/tmp}/sable-sway.XXXXXX")"
+chmod 700 "$runtime"
+unset WAYLAND_DISPLAY DISPLAY I3SOCK
+export XDG_RUNTIME_DIR="$runtime" SWAYSOCK="$runtime/sway.sock"
+
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+  sway -c /dev/null >"$runtime/sway.log" 2>&1 &
+sway=$!
+trap 'kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$runtime"' EXIT
+
+for _ in $(seq 100); do
+  if [ -S "$SWAYSOCK" ] && swaymsg -t get_version >/dev/null 2>&1; then
+    break
+  fi
+  if ! kill -0 "$sway" 2>/dev/null; then
+    cat "$runtime/sway.log" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+swaymsg -t get_version >/dev/null || {
+  cat "$runtime/sway.log" >&2
+  exit 1
+}
+
+WAYLAND_DISPLAY="$(find "$runtime" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -1)"
+export WAYLAND_DISPLAY
+"$@"

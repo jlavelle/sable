@@ -1,0 +1,24 @@
+[package]
+name = "sable-demo"
+description = "Three-screen reference application for sable that depends on GPUI only through sable"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[dependencies]
+sable.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sable = { workspace = true, features = ["testkit"] }
+
+[lints]
+workspace = true

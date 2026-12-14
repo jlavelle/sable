@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Fails unless sable-demo reaches gpui only through sable.
+
+Reads `cargo metadata --format-version 1` on stdin. No direct dependency of sable-demo
+(normal, dev or build) other than sable may be a gpui* crate or depend on one.
+"""
+
+import json
+import sys
+
+meta = json.load(sys.stdin)
+names = {pkg["id"]: pkg["name"] for pkg in meta["packages"]}
+deps = {node["id"]: [d["pkg"] for d in node["deps"]] for node in meta["resolve"]["nodes"]}
+
+
+def reaches_gpui(start):
+    seen, stack = set(), [start]
+    while stack:
+        pkg = stack.pop()
+        if pkg in seen:
+            continue
+        seen.add(pkg)
+        if names[pkg].startswith("gpui"):
+            return True
+        stack.extend(deps.get(pkg, []))
+    return False
+
+
+demo = next((pid for pid, name in names.items() if name == "sable-demo"), None)
+if demo is None:
+    print("FAIL: sable-demo package not found in metadata", file=sys.stderr)
+    sys.exit(1)
+
+bad = sorted({names[d] for d in deps[demo] if names[d] != "sable" and reaches_gpui(d)})
+if bad:
+    print("FAIL: sable-demo reaches gpui through", bad, file=sys.stderr)
+    sys.exit(1)
+print("PASS: sable-demo reaches gpui only through sable (normal + dev + build)")

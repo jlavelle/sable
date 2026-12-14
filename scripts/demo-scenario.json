@@ -1,0 +1,131 @@
+[
+  {
+    "name": "visual-range-highlight",
+    "keys": "shift-v j j",
+    "expect": {
+      "overlays": [],
+      "mode": "UiVisual",
+      "visual_range": [
+        "PR-418",
+        "PR-419",
+        "PR-421"
+      ],
+      "scroll_below_gt": 0
+    }
+  },
+  {
+    "name": "confirm-dialog-open",
+    "keys": "escape g g shift-v j enter , d",
+    "expect": {
+      "overlays": [
+        "ConfirmDeploy"
+      ],
+      "focused_id": "dialog:confirm",
+      "selected_count": 2
+    }
+  },
+  {
+    "name": "confirm-dialog-nav-and-hints",
+    "keys": "h k space k h enter f",
+    "expect": {
+      "overlays": [
+        "ConfirmDeploy"
+      ],
+      "mode": "Hint",
+      "dialog_auto_rollback": false,
+      "dialog_canary_pct": "50%",
+      "hints_min": 4
+    }
+  },
+  {
+    "name": "confirm-esc-keeps-selection",
+    "keys": "escape escape",
+    "expect": {
+      "overlays": [],
+      "mode": "UiNormal",
+      "focused_id": "triage:row:PR-419",
+      "selected_count": 2
+    }
+  },
+  {
+    "name": "drawer-tabs-and-hints",
+    "keys": "shift-k j f",
+    "expect": {
+      "overlays": [
+        "Drawer"
+      ],
+      "mode": "Hint",
+      "hints_min": 6
+    }
+  },
+  {
+    "name": "help-modal-tabs",
+    "keys": "escape escape ? l enter",
+    "expect": {
+      "overlays": [
+        "Help"
+      ],
+      "mode": "UiNormal"
+    }
+  },
+  {
+    "name": "command-palette-fuzzy",
+    "keys": "escape space space r e s",
+    "expect": {
+      "overlays": [
+        "CommandPalette"
+      ]
+    }
+  },
+  {
+    "name": "inline-vim-cell-edit",
+    "keys": "escape c l e shift-a !",
+    "expect": {
+      "overlays": [],
+      "mode": "VimEdit",
+      "editing_cell_row": "PR-419"
+    }
+  },
+  {
+    "name": "triage-filter-chips",
+    "keys": "escape enter escape",
+    "hint_for": "triage:chip:failing",
+    "expect": {
+      "overlays": [],
+      "triage_filter": "failing"
+    }
+  },
+  {
+    "name": "configurator-combobox",
+    "keys": "space 2",
+    "hint_for": "form:region",
+    "after_hint_keys": "f r a n k",
+    "expect": {
+      "screen": "Configurator",
+      "overlays": [
+        "Combobox"
+      ]
+    }
+  },
+  {
+    "name": "obs-hv-resize-mode",
+    "keys": "enter space 3 space w r k k > >",
+    "expect": {
+      "screen": "Observability",
+      "mode": "Resize",
+      "bottom_split_visible": true,
+      "bottom_split_height_gt": 260,
+      "aside_width_gt": 360
+    }
+  },
+  {
+    "name": "triage-vertical-split-resize",
+    "keys": "escape space 1 space w s space w r k k",
+    "expect": {
+      "screen": "Triage",
+      "mode": "Resize",
+      "bottom_split_visible": true,
+      "bottom_split_height_gt": 260
+    }
+  }
+]

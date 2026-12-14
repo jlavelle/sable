@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MANIFEST="$REPO_ROOT/Cargo.toml"
+
+cargo fmt --manifest-path "$MANIFEST" -- --check
+cargo metadata --manifest-path "$MANIFEST" --format-version 1 | python3 "$REPO_ROOT/scripts/check-zero-gpui"
+if rg -n 'allow\((clippy::)?disallowed' "$REPO_ROOT/crates/sable-demo/"; then
+  exit 1
+fi
+cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets --features sable/testkit -- -D warnings
+cargo test --manifest-path "$MANIFEST" --workspace --features sable/testkit
+cargo test --manifest-path "$MANIFEST" --doc
+"$REPO_ROOT/scripts/check-compile-fail"

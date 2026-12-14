@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sable-compile-fail.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+mkdir -p "$TMP_DIR/src"
+cp "$REPO_ROOT/Cargo.lock" "$TMP_DIR/Cargo.lock"
+
+cat > "$TMP_DIR/Cargo.toml" <<EOF
+[package]
+name = "sable-compile-fail-fixture"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sable = { path = "$REPO_ROOT/crates/sable", default-features = false }
+EOF
+
+cat > "$TMP_DIR/src/lib.rs" <<'EOF'
+use sable::prelude::*;
+
+#[derive(Clone)]
+struct RawRow {
+    id: String,
+}
+
+pub fn bad_table(ui: &mut UiFrame<'_, ()>, rows: &[RawRow]) -> SableElement {
+    ui.collection("raw", rows, |_| ())
+}
+EOF
+
+set +e
+OUT="$(CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/compile-fail" nix develop "$REPO_ROOT" -c cargo check --manifest-path "$TMP_DIR/Cargo.toml" --offline 2>&1)"
+STATUS=$?
+set -e
+
+if [ "$STATUS" -eq 0 ]; then
+  echo "FAIL: compile-fail fixture unexpectedly compiled!"
+  exit 1
+fi
+
+for expected in 'error[E0277]' 'cannot be placed in a modal collection until it implements `ModalItem`' 'fn yank_item(&self)'; do
+  if ! grep -Fq "$expected" <<<"$OUT"; then
+    echo "FAIL: missing expected diagnostic substring: $expected"
+    echo "--- rustc output ---"
+    echo "$OUT"
+    exit 1
+  fi
+done
+
+echo "PASS: compile-fail gate verified E0277 + ModalItem repair hint substrings"

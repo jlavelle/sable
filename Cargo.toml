@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sable-core",
+    "crates/sable",
+    "crates/sable-demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/jlavelle/sable"
+homepage = "https://github.com/jlavelle/sable"
+readme = "README.md"
+keywords = ["gui", "gpui", "vim", "modal", "keyboard"]
+categories = ["gui"]
+publish = false
+
+[workspace.dependencies]
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+proptest = "1"
+sable = { path = "crates/sable" }
+sable-core = { path = "crates/sable-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vim-engine-rs = { git = "https://github.com/jlavelle/vim-engine-rs", rev = "d8aec31b11b3a72e7cab4d398f0a97c59804bb0f" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }

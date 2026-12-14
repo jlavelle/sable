@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/debug/sable-demo"
+if [ ! -x "$BIN" ]; then
+  nix develop "$REPO_ROOT" -c cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p sable-demo
+fi
+if [ -n "${IN_NIX_SHELL:-}" ] || [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  exec "$BIN" --no-focus "$@"
+else
+  exec nix develop "$REPO_ROOT" -c "$BIN" --no-focus "$@"
+fi

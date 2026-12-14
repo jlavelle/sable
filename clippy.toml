@@ -1,0 +1,32 @@
+# Bans the GPUI focus, key, mouse, and overlay APIs that ModalShell owns, as a second line behind scripts/check-zero-gpui.
+disallowed-types = [
+  { path = "gpui::FocusHandle", reason = "ModalShell owns the sole GPUI FocusHandle; apps must not allocate focus handles." },
+]
+
+disallowed-methods = [
+  { path = "gpui::deferred", reason = "Modal overlays must be pushed via ShellCtx::push_overlay(OverlaySpec), never raw deferred()." },
+  { path = "gpui::InteractiveElement::on_key_down", reason = "ModalShell owns all key dispatch; use ModalApp::local_keymap or UiFrame builders." },
+  { path = "gpui::InteractiveElement::capture_key_down", reason = "ModalShell owns all key dispatch." },
+  { path = "gpui::InteractiveElement::on_key_up", reason = "ModalShell owns all key dispatch." },
+  { path = "gpui::InteractiveElement::on_action", reason = "ModalShell owns all action dispatch." },
+  { path = "gpui::InteractiveElement::capture_action", reason = "ModalShell owns all action dispatch." },
+  { path = "gpui::InteractiveElement::on_mouse_down", reason = "Use UiFrame builders instead of raw mouse handlers." },
+  { path = "gpui::InteractiveElement::on_any_mouse_down", reason = "Use UiFrame builders instead of raw mouse handlers." },
+  { path = "gpui::InteractiveElement::on_mouse_up", reason = "Use UiFrame builders instead of raw mouse handlers." },
+  { path = "gpui::StatefulInteractiveElement::on_drag", reason = "Use ModalShell split/reorder primitives instead of raw on_drag." },
+  { path = "gpui::Interactivity::on_drag", reason = "Use ModalShell split/reorder primitives instead of raw on_drag." },
+  { path = "gpui::InteractiveElement::on_drop", reason = "Use ModalShell split/reorder primitives instead of raw on_drop." },
+  { path = "gpui::InteractiveElement::track_focus", reason = "ModalShell owns focus tracking." },
+  { path = "gpui::InteractiveElement::key_context", reason = "ModalShell owns key context." },
+  { path = "gpui::StatefulInteractiveElement::focusable", reason = "ModalShell owns focusable elements." },
+  { path = "gpui::StatefulInteractiveElement::on_click", reason = "Use UiFrame::button / action_button instead of raw on_click." },
+  { path = "gpui::StatefulInteractiveElement::on_aux_click", reason = "Use UiFrame builders instead of raw on_aux_click." },
+  { path = "gpui::Window::focus", reason = "ModalShell owns Window::focus." },
+  { path = "gpui::Window::on_key_event", reason = "ModalShell owns Window::on_key_event." },
+  { path = "gpui::Window::on_action", reason = "ModalShell owns Window::on_action." },
+  { path = "gpui::App::observe_keystrokes", reason = "ModalShell owns keystroke observation." },
+  { path = "gpui::App::bind_keys", reason = "ModalShell owns global keybindings." },
+  { path = "gpui::App::intercept_keystrokes", reason = "ModalShell owns keystroke interception." },
+  { path = "gpui::Context::observe_keystrokes", reason = "ModalShell owns keystroke observation." },
+  { path = "gpui::Context::on_action", reason = "ModalShell owns action observation." },
+]

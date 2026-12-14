@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Headless Sway visual and state-invariant test harness for sable-demo.
+
+Batch scenario mode (inside a headless Sway session):
+  nix develop -c ./scripts/headless-sway ./scripts/sable-drive --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo
+
+Interactive control mode (against a running --control-sock instance):
+  ./scripts/sable-drive --sock /tmp/sable.sock --keys "space w r k k" --shot /tmp/step.png
+"""
+import argparse
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+OVERLAY_PROJECTION = {
+    "ConfirmDeploy": "confirm",
+    "confirm:deploy": "confirm",
+    "Drawer": "drawer",
+    "drawer:pr": "drawer",
+    "drawer:log": "drawer",
+    "Help": "help",
+    "help": "help",
+    "CommandPalette": "palette",
+    "palette": "palette",
+    "Combobox": "combobox",
+    "picker:region": "combobox",
+}
+
+CONTROL_PROJECTION = {
+    "dialog:confirm": "confirm:accept",
+    "dialog:cancel": "confirm:cancel",
+}
+
+
+def normalize_overlay(name: str) -> str:
+    return OVERLAY_PROJECTION.get(name, name)
+
+
+def normalize_control(cid: str) -> str:
+    return CONTROL_PROJECTION.get(cid, cid)
+
+
+def field(state: dict, key: str, default=None):
+    if key in state:
+        return state[key]
+    app = state.get("app")
+    if isinstance(app, dict) and key in app:
+        return app[key]
+    return default
+
+
+def send_cmd(sock_path: Path, payload: dict) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(8.0)
+        s.connect(str(sock_path))
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    if not buf:
+        raise RuntimeError(f"empty response from control socket for {payload}")
+    return json.loads(buf.decode("utf-8"))
+
+
+def wait_for_window(timeout: float = 12.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        res = subprocess.run(
+            ["swaymsg", "-t", "get_tree", "-r"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and '"sable-demo"' in res.stdout:
+            return
+        time.sleep(0.1)
+    raise RuntimeError("timed out waiting for sable-demo window in Sway")
+
+
+def wait_for_socket(sock_path: Path, timeout: float = 12.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if sock_path.exists():
+            try:
+                resp = send_cmd(sock_path, {"cmd": "state"})
+                if resp.get("ok"):
+                    return
+            except OSError:
+                pass
+        time.sleep(0.1)
+    raise RuntimeError(f"timed out waiting for control socket {sock_path}")
+
+
+def get_screen(state: dict):
+    return state.get("screen", state.get("screen_id"))
+
+
+def get_focused_ok(state: dict) -> bool:
+    return bool(state.get("gpui_shell_focused", False))
+
+
+def get_selected_count(state: dict) -> int:
+    if "triage_selected" in state:
+        return len(state.get("triage_selected", []))
+    sc = state.get("selection_counts", {})
+    return int(sc.get("triage", 0))
+
+
+def get_split_px(state: dict, legacy_key: str, slot: str) -> float:
+    if legacy_key in state:
+        return float(state[legacy_key])
+    splits = state.get("splits", {})
+    return float(splits.get(slot, {}).get("size_px", 0.0))
+
+
+def check_step_assertions(state: dict, expect: dict) -> list[str]:
+    errs = []
+    if not state.get("invariants_ok", False):
+        errs.append(f"invariants_ok=False: {state.get('invariant_errors')}")
+    if not get_focused_ok(state):
+        errs.append("gpui_shell_focused=False (Shell lost GPUI focus)")
+    missing = state.get("bounds_missing_targets", [])
+    if missing:
+        errs.append(f"ghost targets without current-epoch bounds: {missing}")
+    if state.get("visible_target_count", 0) > 0 and state.get("focused_bounds") is None:
+        errs.append(f"focused target {state.get('focused_id')!r} has focused_bounds=None")
+
+    if "screen" in expect and get_screen(state) != expect["screen"]:
+        errs.append(f"screen={get_screen(state)!r} != {expect['screen']!r}")
+    if "mode" in expect and state.get("mode_kind") != expect["mode"]:
+        errs.append(f"mode_kind={state.get('mode_kind')!r} != {expect['mode']!r}")
+    if "focused_id" in expect:
+        got_f = normalize_control(str(state.get("focused_id", "")))
+        exp_f = normalize_control(str(expect["focused_id"]))
+        if got_f != exp_f:
+            errs.append(f"focused_id={state.get('focused_id')!r} != {expect['focused_id']!r}")
+    if "overlays" in expect:
+        got_o = [normalize_overlay(x) for x in state.get("overlay_stack", [])]
+        exp_o = [normalize_overlay(x) for x in expect["overlays"]]
+        if got_o != exp_o:
+            errs.append(f"overlay_stack={state.get('overlay_stack')!r} != {expect['overlays']!r}")
+    if "visual_range" in expect and state.get("visual_range", []) != expect["visual_range"]:
+        errs.append(f"visual_range={state.get('visual_range', [])!r} != {expect['visual_range']!r}")
+    if "scroll_below_gt" in expect:
+        t_scroll = state.get("table_scroll_status", {}).get("triage", {})
+        if int(t_scroll.get("remaining_below", 0)) <= expect["scroll_below_gt"]:
+            errs.append(f"triage remaining_below={t_scroll.get('remaining_below')} <= {expect['scroll_below_gt']}")
+    if "selected_count" in expect and get_selected_count(state) != expect["selected_count"]:
+        errs.append(
+            f"selected_count={get_selected_count(state)} != {expect['selected_count']}"
+        )
+    if "hints_min" in expect and len(state.get("active_hints", {})) < expect["hints_min"]:
+        errs.append(
+            f"active_hints={len(state.get('active_hints', {}))} < {expect['hints_min']}"
+        )
+    if "form_region_id" in expect and field(state, "form_region_id") != expect["form_region_id"]:
+        errs.append(f"form_region_id={field(state, 'form_region_id')!r} != {expect['form_region_id']!r}")
+    if "triage_filter" in expect and field(state, "triage_filter") != expect["triage_filter"]:
+        errs.append(f"triage_filter={field(state, 'triage_filter')!r} != {expect['triage_filter']!r}")
+    if "editing_cell_row" in expect and field(state, "editing_cell_row") != expect["editing_cell_row"]:
+        errs.append(
+            f"editing_cell_row={field(state, 'editing_cell_row')!r} != {expect['editing_cell_row']!r}"
+        )
+    if "dialog_canary_pct" in expect and field(state, "dialog_canary_pct") != expect["dialog_canary_pct"]:
+        errs.append(
+            f"dialog_canary_pct={field(state, 'dialog_canary_pct')!r} != {expect['dialog_canary_pct']!r}"
+        )
+    if "dialog_auto_rollback" in expect and field(state, "dialog_auto_rollback") != expect["dialog_auto_rollback"]:
+        errs.append(
+            f"dialog_auto_rollback={field(state, 'dialog_auto_rollback')!r} != {expect['dialog_auto_rollback']!r}"
+        )
+    if "bottom_split_visible" in expect and state.get("bottom_split_visible") != expect["bottom_split_visible"]:
+        errs.append(
+            f"bottom_split_visible={state.get('bottom_split_visible')!r} != {expect['bottom_split_visible']!r}"
+        )
+    if "bottom_split_height_gt" in expect:
+        got_h = get_split_px(state, "bottom_split_height", "bottom")
+        if got_h <= expect["bottom_split_height_gt"]:
+            errs.append(f"bottom_split_height={got_h} <= {expect['bottom_split_height_gt']}")
+    if "aside_width_gt" in expect:
+        got_w = get_split_px(state, "aside_width", "aside")
+        if got_w <= expect["aside_width_gt"]:
+            errs.append(f"aside_width={got_w} <= {expect['aside_width_gt']}")
+    return errs
+
+
+def run_interactive(args) -> int:
+    sock_path = Path(args.sock)
+    if args.keys:
+        resp = send_cmd(sock_path, {"cmd": "keys", "seq": args.keys})
+    else:
+        resp = send_cmd(sock_path, {"cmd": "state"})
+    if not resp.get("ok"):
+        print(json.dumps(resp, indent=2), file=sys.stderr)
+        return 1
+    if args.shot:
+        time.sleep(0.08)
+        subprocess.run(["grim", args.shot], check=True)
+    print(json.dumps(resp["state"], indent=2))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Drive sable-demo in headless Sway with real Window::dispatch_keystroke, screenshots & invariant checks"
+    )
+    parser.add_argument("--scenario", help="Path to JSON list of {name, keys?, hint_for?, expect?}")
+    parser.add_argument("--out", help="Output directory for PNG screenshots & report.json")
+    parser.add_argument("--sock", help="Connect to an already-running --control-sock instance")
+    parser.add_argument("--keys", help="Key sequence to send in --sock interactive mode")
+    parser.add_argument("--shot", help="Optional PNG screenshot path in --sock interactive mode")
+    parser.add_argument("--resolution", default="1440x900", help="HEADLESS-1 resolution (default 1440x900)")
+    parser.add_argument("--screen", default="triage", help="Initial screen (triage|form|obs)")
+    parser.add_argument("--light", action="store_true", help="Launch in light theme")
+    parser.add_argument("--theme", help="Launch with the named theme")
+    parser.add_argument(
+        "--theme-dir", action="append", default=[], help="Load theme files from this directory (repeatable)"
+    )
+    args = parser.parse_args()
+
+    if args.sock:
+        return run_interactive(args)
+    if not args.scenario or not args.out:
+        parser.error("Provide --scenario and --out (or --sock for interactive mode)")
+
+    repo_dir = Path(__file__).resolve().parent.parent
+    launch_bin = repo_dir / "scripts" / "launch-sway"
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    steps = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+
+    subprocess.run(
+        ["swaymsg", "output", "HEADLESS-1", "resolution", args.resolution],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="sable-drive-") as tmp:
+        sock_path = Path(tmp) / "sable.sock"
+        cmd = [
+            str(launch_bin),
+            f"--screen={args.screen}",
+            f"--control-sock={sock_path}",
+        ]
+        if args.light:
+            cmd.append("--light")
+        if args.theme:
+            cmd.append(f"--theme={args.theme}")
+        cmd.extend(f"--theme-dir={Path(d).resolve()}" for d in args.theme_dir)
+
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        report = []
+        failed = False
+        try:
+            wait_for_window()
+            subprocess.run(
+                ["swaymsg", '[app_id="^sable-demo$"] fullscreen enable'],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            wait_for_socket(sock_path)
+            send_cmd(sock_path, {"cmd": "wait_frame"})
+            time.sleep(0.15)
+
+            for idx, step in enumerate(steps, 1):
+                name = step["name"]
+                keys = step.get("keys", "").strip()
+                hint_for = step.get("hint_for")
+                after_hint_keys = step.get("after_hint_keys", "").strip()
+
+                if keys:
+                    resp = send_cmd(sock_path, {"cmd": "keys", "seq": keys})
+                    if not resp.get("ok"):
+                        raise RuntimeError(f"step {name} keys failed: {resp}")
+
+                if hint_for:
+                    hint_key = "f" if step.get("activate", True) else "shift-f"
+                    hresp = send_cmd(sock_path, {"cmd": "keys", "seq": hint_key})
+                    hints = hresp["state"].get("active_hints", {})
+                    if hint_for not in hints:
+                        raise RuntimeError(
+                            f"step {name}: hint_for={hint_for!r} not in active hints ({sorted(hints.keys())[:12]}...)"
+                        )
+                    seq = " ".join(list(hints[hint_for]))
+                    resp = send_cmd(sock_path, {"cmd": "keys", "seq": seq})
+                    if not resp.get("ok"):
+                        raise RuntimeError(f"step {name} hint_for keys failed: {resp}")
+
+                if after_hint_keys:
+                    resp = send_cmd(sock_path, {"cmd": "keys", "seq": after_hint_keys})
+                    if not resp.get("ok"):
+                        raise RuntimeError(f"step {name} after_hint_keys failed: {resp}")
+
+                if not keys and not hint_for and not after_hint_keys:
+                    resp = send_cmd(sock_path, {"cmd": "wait_frame"})
+
+                state = resp["state"]
+                time.sleep(0.08)
+                png_path = out_dir / f"{idx:02d}-{name}.png"
+                subprocess.run(["grim", str(png_path)], check=True)
+
+                expect_errors = check_step_assertions(state, step.get("expect", {}))
+                if expect_errors:
+                    failed = True
+
+                summary = {
+                    "step": idx,
+                    "name": name,
+                    "png": str(png_path),
+                    "screen": get_screen(state),
+                    "mode": state["mode_kind"],
+                    "badge": state["mode_badge"],
+                    "focused_id": state["focused_id"],
+                    "focused_bounds": state["focused_bounds"],
+                    "gpui_shell_focused": get_focused_ok(state),
+                    "bounds_missing_targets": state["bounds_missing_targets"],
+                    "overlays": state["overlay_stack"],
+                    "selected_count": get_selected_count(state),
+                    "aside_width": get_split_px(state, "aside_width", "aside"),
+                    "bottom_split_visible": state["bottom_split_visible"],
+                    "bottom_split_height": get_split_px(state, "bottom_split_height", "bottom"),
+                    "hints_count": len(state["active_hints"]),
+                    "invariants_ok": state["invariants_ok"],
+                    "expect_errors": expect_errors,
+                    "status_msg": state["status_msg"],
+                }
+                report.append(summary)
+                tag = "PASS" if not expect_errors else "FAIL"
+                print(
+                    f"[{tag}] {idx:02d}-{name:28s} mode={summary['mode']:10s} "
+                    f"focus={summary['focused_id']:22s} overlays={summary['overlays']} "
+                    f"inv={summary['invariants_ok']}"
+                )
+                for e in expect_errors:
+                    print(f"       ERR: {e}")
+        finally:
+            try:
+                send_cmd(sock_path, {"cmd": "quit"})
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                proc.terminate()
+
+    (out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

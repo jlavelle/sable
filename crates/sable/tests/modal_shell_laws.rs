@@ -1,0 +1,755 @@
+use std::{cmp::Ordering, fmt};
+
+use sable::{
+    prelude::*,
+    testkit::{ShellTestHarness, verify_app_laws},
+};
+use serde_json::json;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LawScreen {
+    Items,
+    Form,
+}
+
+impl fmt::Display for LawScreen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Items => f.write_str("items"),
+            Self::Form => f.write_str("form"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LawRow {
+    id: String,
+    title: String,
+    status: String,
+}
+
+impl ModalItem for LawRow {
+    type Key = String;
+
+    fn item_key(&self) -> String {
+        self.id.clone()
+    }
+    fn search_haystack(&self) -> String {
+        format!("{} {} {}", self.id, self.title, self.status).to_lowercase()
+    }
+    fn yank_item(&self) -> YankPayload {
+        YankPayload::line(format!("{}\t{}\t{}", self.id, self.title, self.status))
+    }
+
+    fn yank_selection(items: &[&Self]) -> YankPayload {
+        let csv = items
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        YankPayload::line(format!("BATCH:{csv}"))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum LawMsg {
+    RenameRow(String, String),
+    UpdateNote(String),
+    SetStrategy(String),
+    SetTraffic(String),
+    TriggerLocalSync,
+    OpenConfirm,
+    ToggleOpt,
+    ConfirmAccepted,
+    OpenCustomModal,
+    CustomModalAction,
+    CustomModalDismissed,
+    ConfirmDismissed,
+    Noop,
+}
+
+struct LawTestApp {
+    rows: Vec<LawRow>,
+    note: String,
+    strategy: String,
+    traffic: String,
+    local_sync_count: usize,
+    confirm_opt: bool,
+    confirm_count: usize,
+    dismiss_count: usize,
+    custom_action_count: usize,
+    custom_dismiss_count: usize,
+    drop_ghost_button: bool,
+}
+
+impl Default for LawTestApp {
+    fn default() -> Self {
+        let rows = (1..=30)
+            .map(|i| LawRow {
+                id: format!("ITEM-{i:03}"),
+                title: format!("Service record {i:03}"),
+                status: if i % 3 == 0 {
+                    "failing".into()
+                } else {
+                    "healthy".into()
+                },
+            })
+            .collect();
+        Self {
+            rows,
+            note: "abc".into(),
+            strategy: "rolling".into(),
+            traffic: "25%".into(),
+            local_sync_count: 0,
+            confirm_opt: false,
+            confirm_count: 0,
+            dismiss_count: 0,
+            custom_action_count: 0,
+            custom_dismiss_count: 0,
+            drop_ghost_button: false,
+        }
+    }
+}
+
+fn row_id_cell(r: &LawRow) -> String {
+    r.id.clone()
+}
+fn row_title_cell(r: &LawRow) -> String {
+    r.title.clone()
+}
+fn row_status_cell(r: &LawRow) -> String {
+    r.status.clone()
+}
+fn cmp_id(a: &LawRow, b: &LawRow) -> Ordering {
+    a.id.cmp(&b.id)
+}
+fn cmp_title(a: &LawRow, b: &LawRow) -> Ordering {
+    a.title.cmp(&b.title)
+}
+fn commit_title(row: &LawRow, next: String) -> LawMsg {
+    LawMsg::RenameRow(row.id.clone(), next)
+}
+
+impl ModalApp for LawTestApp {
+    type Screen = LawScreen;
+    type Msg = LawMsg;
+
+    fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+        vec![
+            ScreenSpec {
+                id: LawScreen::Items,
+                slug: "items",
+                title: "Items",
+                has_sidebar: false,
+                default_bottom_open: false,
+            },
+            ScreenSpec {
+                id: LawScreen::Form,
+                slug: "form",
+                title: "Form",
+                has_sidebar: false,
+                default_bottom_open: false,
+            },
+        ]
+    }
+
+    fn local_keymap(&self, screen: Self::Screen) -> LocalKeymap<Self::Msg> {
+        let mut km = LocalKeymap::new();
+        if screen == LawScreen::Items {
+            km.bind('s', "Run Local Sync", LawMsg::TriggerLocalSync)
+                .expect("valid local key");
+            km.bind('d', "Open Confirm", LawMsg::OpenConfirm)
+                .expect("valid local key");
+        }
+        km
+    }
+
+    fn update(&mut self, msg: Self::Msg, shell: &mut ShellCtx<Self::Screen, Self::Msg>) {
+        match msg {
+            LawMsg::RenameRow(id, next) => {
+                if let Some(r) = self.rows.iter_mut().find(|r| r.id == id) {
+                    r.title = next;
+                }
+            }
+            LawMsg::UpdateNote(next) => {
+                self.note = next;
+            }
+            LawMsg::SetStrategy(next) => {
+                self.strategy = next;
+            }
+            LawMsg::SetTraffic(next) => {
+                self.traffic = next;
+            }
+            LawMsg::TriggerLocalSync => {
+                self.local_sync_count += 1;
+                shell.set_status("Local sync executed");
+            }
+            LawMsg::OpenConfirm => {
+                shell.push_overlay(
+                    OverlayId::new("confirm:deploy"),
+                    OverlaySpec::Confirm(
+                        ConfirmSpec::new(
+                            "Deploy Selection",
+                            "Confirm rollout",
+                            "Confirm Deploy",
+                            LawMsg::ConfirmAccepted,
+                            LawMsg::ConfirmDismissed,
+                        )
+                        .with_option(ConfirmOption::Toggle {
+                            id: "auto_rollback".into(),
+                            label: "Auto rollback".into(),
+                            checked: self.confirm_opt,
+                            on_toggle: LawMsg::ToggleOpt,
+                        }),
+                    ),
+                );
+            }
+            LawMsg::ToggleOpt => {
+                self.confirm_opt = !self.confirm_opt;
+                shell.replace_overlay(
+                    OverlayId::new("confirm:deploy"),
+                    OverlaySpec::Confirm(
+                        ConfirmSpec::new(
+                            "Deploy Selection",
+                            "Confirm rollout",
+                            "Confirm Deploy",
+                            LawMsg::ConfirmAccepted,
+                            LawMsg::ConfirmDismissed,
+                        )
+                        .with_option(ConfirmOption::Toggle {
+                            id: "auto_rollback".into(),
+                            label: "Auto rollback".into(),
+                            checked: self.confirm_opt,
+                            on_toggle: LawMsg::ToggleOpt,
+                        }),
+                    ),
+                );
+            }
+            LawMsg::ConfirmAccepted => {
+                self.confirm_count += 1;
+            }
+            LawMsg::ConfirmDismissed => {
+                self.dismiss_count += 1;
+            }
+            LawMsg::OpenCustomModal => {
+                shell.push_overlay(
+                    OverlayId::new("custom:details"),
+                    OverlaySpec::CustomModal(
+                        CustomModalSpec::new(
+                            "Custom Details Modal",
+                            LawMsg::CustomModalDismissed,
+                            |ui| {
+                                SableElement::stack(vec![
+                                    SableElement::text("Custom modal content"),
+                                    ui.vim_field(
+                                        "custom:note",
+                                        "Modal Note",
+                                        "",
+                                        false,
+                                        LawMsg::UpdateNote,
+                                    ),
+                                    ui.button(
+                                        "custom:run",
+                                        "Run Custom Action",
+                                        YankPayload::inline("custom-action"),
+                                        LawMsg::CustomModalAction,
+                                    ),
+                                ])
+                            },
+                        )
+                        .subtitle("Rendered via UiFrame scoped to PaneId::Overlay"),
+                    ),
+                );
+            }
+            LawMsg::CustomModalAction => {
+                self.custom_action_count += 1;
+            }
+            LawMsg::CustomModalDismissed => {
+                self.custom_dismiss_count += 1;
+            }
+            LawMsg::Noop => {}
+        }
+    }
+
+    fn view(&self, screen: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement {
+        match screen {
+            LawScreen::Items => {
+                let spec = TableSpec::new(
+                    "items",
+                    vec![
+                        TableColumn::new("id", "ID", row_id_cell)
+                            .width(110.0)
+                            .sortable(cmp_id),
+                        TableColumn::new("title", "Title", row_title_cell)
+                            .width(260.0)
+                            .sortable(cmp_title)
+                            .editable(row_title_cell, commit_title),
+                        TableColumn::new("status", "Status", row_status_cell).width(100.0),
+                    ],
+                );
+                let bar = vec![
+                    ui.action_button("act:confirm", "Deploy", None, LawMsg::OpenConfirm),
+                    ui.button(
+                        "act:ping",
+                        "Ping",
+                        YankPayload::inline("ping"),
+                        LawMsg::Noop,
+                    ),
+                ];
+                if self.drop_ghost_button {
+                    let _dropped = ui.button(
+                        "ghost:btn",
+                        "Dropped Ghost",
+                        YankPayload::inline("ghost"),
+                        LawMsg::Noop,
+                    );
+                }
+                let top = SableElement::row(bar);
+                let tbl = ui.table(&spec, &self.rows, |_| LawMsg::Noop);
+                SableElement::fill_stack(vec![top, tbl])
+            }
+            LawScreen::Form => {
+                let note_field = ui.vim_field(
+                    "field:notes",
+                    "Rollout Note",
+                    &self.note,
+                    false,
+                    LawMsg::UpdateNote,
+                );
+                let strategy = ui.radio_group(
+                    "form:strategy",
+                    "Strategy",
+                    &self.strategy,
+                    &[
+                        ("rolling", "Rolling"),
+                        ("blue-green", "Blue/Green"),
+                        ("canary", "Canary"),
+                    ],
+                    LawMsg::SetStrategy,
+                );
+                let traffic = ui.segmented(
+                    "form:traffic",
+                    "Traffic",
+                    &self.traffic,
+                    &[("10%", "10%"), ("25%", "25%"), ("50%", "50%")],
+                    LawMsg::SetTraffic,
+                );
+                let save = ui.action_button("form:save", "Save", None, LawMsg::Noop);
+                SableElement::stack(vec![note_field, strategy, traffic, save])
+            }
+        }
+    }
+
+    fn observe(&self) -> serde_json::Value {
+        json!({
+            "first_title": self.rows.first().map(|r| r.title.clone()).unwrap_or_default(),
+            "note": self.note,
+            "strategy": self.strategy,
+            "traffic": self.traffic,
+            "local_sync_count": self.local_sync_count,
+            "confirm_opt": self.confirm_opt,
+            "confirm_count": self.confirm_count,
+            "dismiss_count": self.dismiss_count,
+            "custom_action_count": self.custom_action_count,
+            "custom_dismiss_count": self.custom_dismiss_count,
+        })
+    }
+}
+
+#[test]
+fn dropped_builder_element_fails_bounds_invariant() {
+    let app = LawTestApp {
+        drop_ghost_button: true,
+        ..Default::default()
+    };
+    let mut h = ShellTestHarness::new(app);
+    let err = h
+        .check_invariants()
+        .expect_err("dropping a builder element must fail the bounds invariant");
+    assert!(
+        err.iter().any(|e| e.contains("ghost:btn")),
+        "the bounds error must name the dropped control `ghost:btn`, got: {err:?}"
+    );
+}
+
+#[test]
+fn offscreen_search_reveals_row_and_passes_bounds_invariant() {
+    // Use a shorter window so ITEM-028 is guaranteed below the initial viewport.
+    let mut h = ShellTestHarness::with_size(
+        LawTestApp::default(),
+        gpui::size(gpui::px(1200.0), gpui::px(520.0)),
+    );
+    h.assert_invariants("boot");
+    // Verify ITEM-028 starts clipped outside the initial 520px viewport AND scroll indicator reports remaining_below > 0.
+    let init_obs = h.observe();
+    let scroll_init = init_obs
+        .table_scroll_status
+        .get("items")
+        .expect("items table scroll status must be reported");
+    assert!(
+        scroll_init.remaining_below > 0,
+        "scroll indicator must report hidden rows below viewport: {scroll_init:?}"
+    );
+    assert!(
+        !h.read_shell(|s, _| s.bounds_book.is_visible("items:row:ITEM-028")),
+        "ITEM-028 must start off-screen so this test genuinely exercises scroll reveal"
+    );
+    h.keystrokes("/ I T E M - 0 2 8 enter");
+    let obs = h.observe();
+    assert_eq!(obs.focused_id, "items:row:ITEM-028");
+    assert!(
+        h.read_shell(|s, _| s.bounds_book.is_visible("items:row:ITEM-028")),
+        "ITEM-028 must be visible inside its scroll clip after / reveal"
+    );
+    h.assert_invariants("after-offscreen-search");
+}
+
+#[test]
+fn inline_cell_edit_commits_through_mvu_update() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 1 enter");
+    assert_eq!(h.observe().focused_id, "items:row:ITEM-001");
+    h.keystrokes("c l e");
+    h.keystrokes("shift-a");
+    h.simulate_input("!");
+    h.keystrokes("escape enter");
+    h.assert_invariants("after-inline-cell-edit");
+    let obs = h.observe();
+    assert_eq!(
+        obs.app["first_title"].as_str(),
+        Some("Service record 001!"),
+        "inline cell edit must commit through MVU on_commit"
+    );
+}
+
+#[test]
+fn ime_simulate_input_reaches_active_vim_field() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("space 2"); // Form screen
+    h.assert_invariants("form-boot");
+    assert_eq!(h.observe().focused_id, "field:notes");
+
+    // Enter VimEdit Insert at end of "abc": A -> simulate_input("é") + "A!" + Tab (must NOT insert \t)
+    h.keystrokes("shift-a");
+    h.simulate_input("é");
+    h.simulate_input("A!");
+    h.keystrokes("tab");
+    // Exit Insert to Vim Normal submode and delete last char ('!') using Normal-mode `x`
+    h.keystrokes("escape x enter");
+    h.assert_invariants("after-ime-and-normal-x");
+
+    let obs = h.observe();
+    assert!(obs.gpui_shell_focused, "shell must retain sole FocusHandle");
+    assert_eq!(
+        obs.app["note"].as_str(),
+        Some("abcéA"),
+        "IME input (é, Shift-A, !), Tab non-insertion, and Normal-mode x must all take effect"
+    );
+}
+
+#[test]
+fn palette_executes_local_keymap_app_msg() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.assert_invariants("boot");
+    h.keystrokes("space space");
+    h.assert_invariants("palette-open");
+    h.keystrokes("s y n c enter");
+    h.assert_invariants("palette-exec");
+    let obs = h.observe();
+    assert_eq!(
+        obs.app["local_sync_count"].as_u64(),
+        Some(1),
+        "Command Palette must dispatch LocalKeymap ShellOrAppMsg::App to ModalApp::update"
+    );
+}
+
+#[test]
+fn confirm_space_never_confirms_and_on_dismiss_is_exactly_once() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 1 enter");
+    let pre_focus = h.observe().focused_id;
+    assert_eq!(pre_focus, "items:row:ITEM-001");
+
+    // Open Confirm via localleader `, d`
+    h.keystrokes(", d");
+    h.assert_invariants("confirm-open");
+    assert_eq!(h.observe().overlay_stack, vec!["confirm:deploy"]);
+
+    // `x` inside Confirm must NOT leak to background table selection!
+    h.keystrokes("x");
+    assert_eq!(
+        h.observe()
+            .selection_counts
+            .get("items")
+            .copied()
+            .unwrap_or(0),
+        0,
+        "x inside Confirm must not leak to background selection"
+    );
+
+    // Space on confirm:accept must NEVER fire confirm_msg!
+    h.keystrokes("j j space");
+    assert_eq!(h.observe().focused_id, "confirm:accept");
+    assert_eq!(
+        h.observe().app["confirm_count"].as_u64(),
+        Some(0),
+        "Space on confirm:accept must NEVER dispatch confirm_msg"
+    );
+
+    // RET on confirm:accept fires confirm_msg ONCE and NEVER fires on_dismiss!
+    h.keystrokes("enter");
+    h.assert_invariants("confirm-accepted");
+    let after_accept = h.observe();
+    assert!(after_accept.overlay_stack.is_empty());
+    assert_eq!(after_accept.focused_id, pre_focus);
+    assert_eq!(after_accept.app["confirm_count"].as_u64(), Some(1));
+    assert_eq!(after_accept.app["dismiss_count"].as_u64(), Some(0));
+
+    // Re-open Confirm and verify duplicate OverlayId triggers [OVERLAY-DUP]!
+    h.keystrokes(", d");
+    h.update_shell(|shell, cx| {
+        shell.push_test_overlay(
+            OverlayId::new("confirm:deploy"),
+            OverlaySpec::Confirm(ConfirmSpec::new(
+                "Dup",
+                "Dup",
+                "Ok",
+                LawMsg::ConfirmAccepted,
+                LawMsg::ConfirmDismissed,
+            )),
+            cx,
+        );
+    });
+    let dup_err = h
+        .check_invariants()
+        .expect_err("duplicate OverlayId must record [OVERLAY-DUP]");
+    assert!(
+        dup_err.iter().any(|e| e.contains("[OVERLAY-DUP]")),
+        "expected [OVERLAY-DUP], got: {dup_err:?}"
+    );
+
+    // Esc dismisses Confirm and fires on_dismiss ONCE, restoring exact focus!
+    h.keystrokes("escape");
+    let after_dismiss = h.observe();
+    assert!(after_dismiss.overlay_stack.is_empty());
+    assert_eq!(after_dismiss.focused_id, pre_focus);
+    assert_eq!(after_dismiss.app["dismiss_count"].as_u64(), Some(1));
+}
+
+#[test]
+fn visual_mode_renders_live_range_and_keeps_selection_on_ret() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 1 enter");
+    assert_eq!(h.observe().focused_id, "items:row:ITEM-001");
+
+    // Enter UiVisual and extend down 2 rows; rendered visual_range MUST be non-empty while in UiVisual!
+    h.keystrokes("shift-v j j");
+    let vis_obs = h.observe();
+    assert_eq!(vis_obs.mode_kind, "UiVisual");
+    assert_eq!(
+        vis_obs.visual_range,
+        vec!["ITEM-001", "ITEM-002", "ITEM-003"],
+        "UiVisual must render the live visual selection range on every frame"
+    );
+
+    // RET converts visual range into persistent selection and clears UiVisual
+    h.keystrokes("enter");
+    let after = h.observe();
+    assert_eq!(after.mode_kind, "UiNormal");
+    assert!(after.visual_range.is_empty());
+    assert_eq!(after.selection_counts.get("items").copied(), Some(3));
+}
+
+#[test]
+fn every_listed_leader_binding_resolves_to_typed_shell_cmd() {
+    let bindings = sable::core::universal_leader_bindings();
+    let mut leaders = std::collections::HashSet::new();
+    for b in &bindings {
+        assert!(
+            sable::core::ShellCmd::from_id(&b.id).is_some(),
+            "leader binding {} has no typed ShellCmd handler",
+            b.id
+        );
+        let chord = b.leader.as_deref().expect("leader binding must have chord");
+        assert!(
+            leaders.insert(chord.to_owned()),
+            "duplicate leader chord: SPC {chord}"
+        );
+    }
+
+    // Verify SPC h k opens the Help overlay
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("space h k");
+    assert_eq!(h.observe().overlay_stack, vec!["help"]);
+    h.keystrokes("escape");
+    assert!(h.observe().overlay_stack.is_empty());
+}
+
+#[test]
+fn radio_group_and_segmented_expose_individual_targets_and_select_via_spatial_nav() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("space 2");
+    assert_eq!(h.observe().screen_id, "form");
+
+    // Radio group options must each be registered as an individual target with strictly increasing X bounds
+    let bounds: Vec<(String, f32)> = h.read_shell(|s, _| {
+        [
+            "form:strategy:rolling",
+            "form:strategy:blue-green",
+            "form:strategy:canary",
+            "form:traffic:10%",
+            "form:traffic:25%",
+            "form:traffic:50%",
+        ]
+        .iter()
+        .map(|id| {
+            let r = s
+                .bounds_book
+                .get_current_epoch(id)
+                .unwrap_or_else(|| panic!("missing individual target bounds for {id}"));
+            ((*id).to_owned(), r.x)
+        })
+        .collect()
+    });
+    assert!(bounds[0].1 < bounds[1].1 && bounds[1].1 < bounds[2].1);
+    assert!(bounds[3].1 < bounds[4].1 && bounds[4].1 < bounds[5].1);
+
+    // Navigate to Rolling via j, then l -> Blue/Green -> Canary WITHOUT mutating selection!
+    h.keystrokes("j");
+    assert_eq!(h.observe().focused_id, "form:strategy:rolling");
+    assert_eq!(h.observe().app["strategy"].as_str(), Some("rolling"));
+
+    h.keystrokes("l");
+    assert_eq!(h.observe().focused_id, "form:strategy:blue-green");
+    assert_eq!(
+        h.observe().app["strategy"].as_str(),
+        Some("rolling"),
+        "h/l across radio options must be pure navigation, never silent mutation"
+    );
+
+    h.keystrokes("l");
+    assert_eq!(h.observe().focused_id, "form:strategy:canary");
+    assert_eq!(h.observe().app["strategy"].as_str(), Some("rolling"));
+
+    // RET selects the focused radio option directly
+    h.keystrokes("enter");
+    assert_eq!(h.observe().app["strategy"].as_str(), Some("canary"));
+
+    // Move down into segmented control and step horizontally with x to select 50%
+    h.keystrokes("j");
+    assert!(
+        h.observe().focused_id.starts_with("form:traffic:"),
+        "j from radio option must land on an individual segmented option, got {}",
+        h.observe().focused_id
+    );
+    h.keystrokes("/ 5 0 % enter x");
+    assert_eq!(h.observe().focused_id, "form:traffic:50%");
+    assert_eq!(h.observe().app["traffic"].as_str(), Some("50%"));
+
+    // Hint mode assigns distinct 2-char hints to every individual radio option
+    h.keystrokes("f");
+    let hints = h.observe().active_hints;
+    let h_roll = hints.get("form:strategy:rolling").cloned();
+    let h_bg = hints.get("form:strategy:blue-green").cloned();
+    let h_can = hints.get("form:strategy:canary").cloned();
+    assert!(h_roll.is_some() && h_bg.is_some() && h_can.is_some());
+    assert_ne!(h_roll, h_bg);
+    assert_ne!(h_bg, h_can);
+    assert_ne!(h_roll, h_can);
+    h.keystrokes("escape");
+}
+
+#[test]
+fn custom_modal_renders_ui_frame_in_overlay_and_restores_focus_on_esc() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 2 enter");
+    let pre_focus = h.observe().focused_id;
+    assert_eq!(pre_focus, "items:row:ITEM-002");
+
+    // Push CustomModal and verify UiFrame controls register in PaneId::Overlay with valid bounds
+    h.update_shell(|s, cx| {
+        s.dispatch_app_msg(LawMsg::OpenCustomModal, cx);
+    });
+    h.run_frame();
+    let open_obs = h.observe();
+    assert_eq!(open_obs.overlay_stack, vec!["custom:details"]);
+    h.assert_invariants("custom modal open");
+
+    // Focus VimField inside CustomModal, enter Insert, type 'q' (MUST insert 'q', NOT dismiss modal!)
+    h.keystrokes("/ M o d a l enter i");
+    h.simulate_input("q");
+    assert_eq!(
+        h.observe().overlay_stack,
+        vec!["custom:details"],
+        "typing 'q' in VimEdit inside CustomModal must not close the modal"
+    );
+    h.keystrokes("escape enter");
+    assert_eq!(h.observe().app["note"].as_str(), Some("q"));
+
+    // Activate app button inside CustomModal via / search + RET
+    h.keystrokes("/ R u n enter enter");
+    assert_eq!(h.observe().app["custom_action_count"].as_u64(), Some(1));
+
+    // Esc dismisses CustomModal, fires on_dismiss ONCE, and restores exact pre_focus
+    h.keystrokes("escape");
+    let closed_obs = h.observe();
+    assert!(closed_obs.overlay_stack.is_empty());
+    assert_eq!(closed_obs.focused_id, pre_focus);
+    assert_eq!(closed_obs.app["custom_dismiss_count"].as_u64(), Some(1));
+}
+
+#[test]
+fn custom_modal_item_yank_selection_override_executes_on_visual_yank() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 1 enter shift-v j y");
+    let reg = h.read_shell(|s, _| {
+        sable::vim_input::read_unnamed_register(&s.register_store).unwrap_or_default()
+    });
+    assert_eq!(
+        reg, "BATCH:ITEM-001,ITEM-002",
+        "Visual yank must invoke the table item's custom ModalItem::yank_selection override in view order"
+    );
+}
+
+#[test]
+fn ex_commands_support_documented_aliases_and_explicit_dark_light_modes() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    // :dark is idempotent (stays Dark, does not toggle to Light!)
+    h.keystrokes(": d a r k enter");
+    assert_eq!(h.observe().theme, "nebula-dark");
+    h.keystrokes(": l i g h t enter");
+    assert_eq!(h.observe().theme, "nebula-light");
+    h.keystrokes(": l i g h t enter");
+    assert_eq!(h.observe().theme, "nebula-light");
+    h.keystrokes(": d a r k enter");
+    assert_eq!(h.observe().theme, "nebula-dark");
+
+    // :sidebar / :aside / :bottom / :reset-splits all resolve cleanly (never Unknown command)
+    for cmd in [
+        ": s i d e b a r enter",
+        ": a s i d e enter",
+        ": b o t t o m enter",
+        ": r e s e t - s p l i t s enter",
+    ] {
+        h.keystrokes(cmd);
+        let status = h.observe().status_msg;
+        assert!(
+            !status.starts_with("Unknown command"),
+            "command {cmd} failed: {status}"
+        );
+    }
+}
+
+#[test]
+fn ex_theme_with_a_name_selects_that_theme() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes(": t h e m e space n e b u l a - l i g h t enter");
+    assert_eq!(h.observe().theme, "nebula-light");
+    h.keystrokes(": d a r k enter");
+    assert_eq!(h.observe().theme, "nebula-dark");
+}
+
+#[test]
+fn law_test_app_passes_generic_verify_app_laws() {
+    verify_app_laws::<LawTestApp>();
+}
