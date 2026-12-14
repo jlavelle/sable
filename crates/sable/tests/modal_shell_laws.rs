@@ -1280,3 +1280,36 @@ fn capture_mode_dispatches_scrolls_suspends_rearms_and_passes_app_laws() {
     // Generic verify_app_laws must pass for an app declaring capture on its initial screen.
     verify_app_laws::<CapApp>();
 }
+
+#[test]
+fn visible_targets_tracks_active_layer_only() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    let base = h.observe();
+    assert!(
+        base.visible_targets.iter().any(|id| id == "act:confirm"),
+        "base layer must list base controls: {:?}",
+        base.visible_targets
+    );
+    assert!(
+        !base
+            .visible_targets
+            .iter()
+            .any(|id| id.starts_with("confirm:")),
+        "base layer must not list overlay controls"
+    );
+
+    h.keystrokes(", d");
+    let overlay = h.observe();
+    assert!(
+        overlay
+            .visible_targets
+            .iter()
+            .any(|id| id == "confirm:accept"),
+        "overlay layer must list overlay controls: {:?}",
+        overlay.visible_targets
+    );
+    assert!(
+        !overlay.visible_targets.iter().any(|id| id == "act:confirm"),
+        "overlay layer must exclude background controls"
+    );
+}

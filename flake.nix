@@ -103,11 +103,36 @@
             platforms = lib.platforms.linux;
           };
         };
+      sableDrive =
+        pkgs:
+        pkgs.runCommand "sable-drive"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta = {
+              description = "Headless Sway visual and state-invariant driver for sable applications";
+              homepage = "https://github.com/jlavelle/sable";
+              license = lib.licenses.mit;
+              mainProgram = "sable-drive";
+              platforms = lib.platforms.linux;
+            };
+          }
+          ''
+            install -Dm755 ${./scripts/sable-drive} $out/bin/sable-drive
+            wrapProgram $out/bin/sable-drive --prefix PATH : ${lib.makeBinPath [ pkgs.python3 ]}
+          '';
     in
     {
       packages = forSystems linuxSystems (pkgs: {
         default = sableDemo pkgs;
         sable-demo = sableDemo pkgs;
+        sable-drive = sableDrive pkgs;
+      });
+
+      apps = forSystems linuxSystems (pkgs: {
+        sable-drive = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sable-drive}/bin/sable-drive";
+        };
       });
 
       checks = forSystems linuxSystems (pkgs: {

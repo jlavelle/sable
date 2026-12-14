@@ -1,17 +1,17 @@
 ---
 name: sable
-description: Writes screens for applications built on the sable modal GUI framework, covering ModalApp, ModalItem, UiFrame builders, overlays, and local keymaps. Use when creating or editing a sable application.
+description: Writes screens for applications built on the sable modal GUI framework, covering ModalApp, ModalItem, UiFrame builders, overlays, capture mode, subscriptions, and local keymaps. Use when creating or editing a sable application.
 ---
 
 # sable: typed modal GUI guide
 
 Depend only on `sable` (never `gpui`). Never create a `FocusHandle` or `on_key_down`.
 
-- **`ModalItem`**: `item_key`, `yank_item`, `search_haystack` -> `yy`, `V`+`RET` multi-row yank, `/` search, `:filter`.
+- **`ModalItem`**: `item_key`, `yank_item`, `search_haystack` -> `yy`, `V`+`RET`, `/`, `:filter`.
 - **`TableColumn<T, Msg>`**: `cell_yank: fn(&T) -> String` (inline), `.sortable(cmp)` (view-only), `.editable(read, on_commit)` (MVU).
-- **`UiFrame<'_, Msg>`**: infallible `#[must_use]` builders returning `SableElement`; mount every element or `check_invariants` flags a ghost target.
-- **Overlays**: `ShellCtx::push_overlay(OverlayId, OverlaySpec)` / `close_overlay`; required `on_dismiss: Msg` (exactly-once).
-- **Keys**: Universal grammar (`h/j/k/l`, `f`, `V`/`y`/`x`, `/`, `:`, `SPC w r`, `Esc`) is shell-owned; domain keys use `LocalKeymap` (`,`).
+- **`UiFrame`**: `#[must_use]` builders (mount all); `scroll_content` owns scroll; `code_block_with_options` offsets/marks lines.
+- **Overlays & effects**: `push_overlay`/`close_overlay`, `enter_vim_field`, `set_bottom_visible`, `subscriptions` (`Subscription::thread`).
+- **Keys**: Shell owns universal keys; apps use `LocalKeymap` (`,`) or `capture` (`CaptureSpec`, `Esc` suspends).
 
 ```rust,no_run
 use std::fmt;

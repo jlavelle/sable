@@ -9,6 +9,7 @@ Typed keyboard-first modal GUI framework for GPUI 0.3.0 and `vim-engine-rs`.
 - Run all seven gates, including the headless Sway visual suite: `./scripts/check-ax-gates`
 - Check the light theme visually: `nix develop -c ./scripts/headless-sway ./scripts/sable-drive --light --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo-light`
 - Build and test in the Nix sandbox: `nix flake check`
+- Run or consume the standalone driver package/app: `nix run .#sable-drive -- --bin <path> --app-id <id> --scenario <json> --out <dir>`
 - Format Nix files: `nix fmt`
 
 ## Read before working

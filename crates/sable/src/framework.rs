@@ -3396,6 +3396,7 @@ pub struct ShellObservation {
     pub theme: String,
     pub active_hints: HashMap<String, String>,
     pub active_hints_count: usize,
+    pub visible_targets: Vec<String>,
     pub visible_target_count: usize,
     pub total_target_count: usize,
     pub subscriptions: Vec<String>,

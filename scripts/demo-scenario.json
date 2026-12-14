@@ -133,7 +133,20 @@
     "keys": "escape space 4 ctrl-d a",
     "expect": {
       "screen": "Review",
-      "mode": "Capture"
+      "mode": "Capture",
+      "app": {
+        "review_rated_count": 1,
+        "review_last_rating": "approve"
+      },
+      "targets_include": [
+        "review:approve"
+      ],
+      "targets_exclude": [
+        "triage:row:"
+      ],
+      "content_scroll_gt": {
+        "review-code": 50
+      }
     }
   }
 ]

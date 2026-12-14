@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Headless Sway visual and state-invariant test harness for sable-demo.
+"""Headless Sway visual and state-invariant test harness for sable applications.
 
 Batch scenario mode (inside a headless Sway session):
   nix develop -c ./scripts/headless-sway ./scripts/sable-drive --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo
+
+Driving another sable application binary:
+  sable-drive --bin ./target/debug/my-app --app-id my-app --scenario ./scenario.json --out ./screenshots/my-app
 
 Interactive control mode (against a running --control-sock instance):
   ./scripts/sable-drive --sock /tmp/sable.sock --keys "space w r k k" --shot /tmp/step.png
 """
 import argparse
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -35,6 +39,8 @@ CONTROL_PROJECTION = {
     "dialog:cancel": "confirm:cancel",
 }
 
+_MISSING = object()
+
 
 def normalize_overlay(name: str) -> str:
     return OVERLAY_PROJECTION.get(name, name)
@@ -53,6 +59,29 @@ def field(state: dict, key: str, default=None):
     return default
 
 
+def resolve_dotted(obj, dotted_path: str):
+    cur = obj
+    for part in dotted_path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            return _MISSING
+    return cur
+
+
+def check_dotted_matches(app_state, expected: dict) -> list[str]:
+    errs = []
+    for path, want in expected.items():
+        got = resolve_dotted(app_state, path)
+        if got is _MISSING:
+            errs.append(f"app.{path} missing (expected {want!r})")
+        elif got != want:
+            errs.append(f"app.{path}={got!r} != {want!r}")
+    return errs
+
+
 def send_cmd(sock_path: Path, payload: dict) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(8.0)
@@ -69,7 +98,18 @@ def send_cmd(sock_path: Path, payload: dict) -> dict:
     return json.loads(buf.decode("utf-8"))
 
 
-def wait_for_window(timeout: float = 12.0) -> None:
+def tree_has_app_id(node, app_id: str) -> bool:
+    if isinstance(node, dict):
+        if node.get("app_id") == app_id:
+            return True
+        for key in ("nodes", "floating_nodes"):
+            for child in node.get(key, []):
+                if tree_has_app_id(child, app_id):
+                    return True
+    return False
+
+
+def wait_for_window(app_id: str, timeout: float = 12.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         res = subprocess.run(
@@ -78,10 +118,15 @@ def wait_for_window(timeout: float = 12.0) -> None:
             text=True,
             check=False,
         )
-        if res.returncode == 0 and '"sable-demo"' in res.stdout:
-            return
+        if res.returncode == 0:
+            try:
+                tree = json.loads(res.stdout)
+                if tree_has_app_id(tree, app_id):
+                    return
+            except json.JSONDecodeError:
+                pass
         time.sleep(0.1)
-    raise RuntimeError("timed out waiting for sable-demo window in Sway")
+    raise RuntimeError(f"timed out waiting for {app_id} window in Sway")
 
 
 def wait_for_socket(sock_path: Path, timeout: float = 12.0) -> None:
@@ -96,6 +141,23 @@ def wait_for_socket(sock_path: Path, timeout: float = 12.0) -> None:
                 pass
         time.sleep(0.1)
     raise RuntimeError(f"timed out waiting for control socket {sock_path}")
+
+
+def wait_for_app_state(sock_path: Path, expected: dict, timeout: float = 8.0) -> dict:
+    deadline = time.time() + timeout
+    last_state = None
+    last_errs = []
+    while True:
+        resp = send_cmd(sock_path, {"cmd": "state"})
+        if not resp.get("ok"):
+            raise RuntimeError(f"wait_app state query failed: {resp}")
+        last_state = resp["state"]
+        last_errs = check_dotted_matches(last_state.get("app", {}), expected)
+        if not last_errs:
+            return last_state
+        if time.time() >= deadline:
+            raise RuntimeError(f"wait_app timed out after {timeout:.1f}s: {last_errs}")
+        time.sleep(0.05)
 
 
 def get_screen(state: dict):
@@ -188,6 +250,25 @@ def check_step_assertions(state: dict, expect: dict) -> list[str]:
         got_w = get_split_px(state, "aside_width", "aside")
         if got_w <= expect["aside_width_gt"]:
             errs.append(f"aside_width={got_w} <= {expect['aside_width_gt']}")
+    if "app" in expect:
+        errs.extend(check_dotted_matches(state.get("app", {}), expect["app"]))
+    if "targets_include" in expect:
+        visible = state.get("visible_targets", [])
+        for prefix in expect["targets_include"]:
+            if not any(t.startswith(prefix) for t in visible):
+                errs.append(f"visible_targets missing prefix {prefix!r} (got {visible[:12]})")
+    if "targets_exclude" in expect:
+        visible = state.get("visible_targets", [])
+        for prefix in expect["targets_exclude"]:
+            matched = [t for t in visible if t.startswith(prefix)]
+            if matched:
+                errs.append(f"visible_targets unexpectedly included prefix {prefix!r}: {matched[:6]}")
+    if "content_scroll_gt" in expect:
+        clips = state.get("content_scroll", {})
+        for clip_id, min_px in expect["content_scroll_gt"].items():
+            got_px = float(clips.get(clip_id, {}).get("offset_px", 0.0))
+            if got_px <= float(min_px):
+                errs.append(f"content_scroll[{clip_id!r}].offset_px={got_px} <= {min_px}")
     return errs
 
 
@@ -207,17 +288,31 @@ def run_interactive(args) -> int:
     return 0
 
 
+def parse_env_overrides(entries: list[str]) -> dict[str, str]:
+    env = os.environ.copy()
+    for entry in entries:
+        if "=" not in entry:
+            raise ValueError(f"--env requires KEY=VALUE, got {entry!r}")
+        key, value = entry.split("=", 1)
+        env[key] = value
+    return env
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Drive sable-demo in headless Sway with real Window::dispatch_keystroke, screenshots & invariant checks"
+        description="Drive a sable app in headless Sway with real Window::dispatch_keystroke, screenshots & invariant checks"
     )
-    parser.add_argument("--scenario", help="Path to JSON list of {name, keys?, hint_for?, expect?}")
+    parser.add_argument("--scenario", help="Path to JSON list of {name, run?, keys?, hint_for?, wait_app?, expect?}")
     parser.add_argument("--out", help="Output directory for PNG screenshots & report.json")
+    parser.add_argument("--bin", dest="bin_path", help="Path to sable application binary to launch directly")
+    parser.add_argument("--app-id", default="sable-demo", help="Wayland app_id to wait for and fullscreen (default sable-demo)")
+    parser.add_argument("--arg", action="append", default=[], help="Extra argument passed to the app binary (repeatable)")
+    parser.add_argument("--env", action="append", default=[], help="Environment variable K=V for the app (repeatable)")
     parser.add_argument("--sock", help="Connect to an already-running --control-sock instance")
     parser.add_argument("--keys", help="Key sequence to send in --sock interactive mode")
     parser.add_argument("--shot", help="Optional PNG screenshot path in --sock interactive mode")
     parser.add_argument("--resolution", default="1440x900", help="HEADLESS-1 resolution (default 1440x900)")
-    parser.add_argument("--screen", default="triage", help="Initial screen (triage|form|obs)")
+    parser.add_argument("--screen", default=None, help="Initial screen slug (defaults to triage for sable-demo)")
     parser.add_argument("--light", action="store_true", help="Launch in light theme")
     parser.add_argument("--theme", help="Launch with the named theme")
     parser.add_argument(
@@ -230,8 +325,11 @@ def main() -> int:
     if not args.scenario or not args.out:
         parser.error("Provide --scenario and --out (or --sock for interactive mode)")
 
-    repo_dir = Path(__file__).resolve().parent.parent
-    launch_bin = repo_dir / "scripts" / "launch-sway"
+    try:
+        proc_env = parse_env_overrides(args.env)
+    except ValueError as err:
+        parser.error(str(err))
+
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     steps = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
@@ -245,24 +343,39 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="sable-drive-") as tmp:
         sock_path = Path(tmp) / "sable.sock"
-        cmd = [
-            str(launch_bin),
-            f"--screen={args.screen}",
-            f"--control-sock={sock_path}",
-        ]
+        if args.bin_path:
+            cmd = [
+                str(Path(args.bin_path).resolve()),
+                "--no-focus",
+                f"--control-sock={sock_path}",
+            ]
+            if args.screen:
+                cmd.append(f"--screen={args.screen}")
+        else:
+            repo_dir = Path(__file__).resolve().parent.parent
+            launch_bin = repo_dir / "scripts" / "launch-sway"
+            if not launch_bin.is_file():
+                parser.error("--bin PATH is required when running packaged sable-drive outside the repository")
+            screen = args.screen if args.screen is not None else "triage"
+            cmd = [
+                str(launch_bin),
+                f"--screen={screen}",
+                f"--control-sock={sock_path}",
+            ]
         if args.light:
             cmd.append("--light")
         if args.theme:
             cmd.append(f"--theme={args.theme}")
         cmd.extend(f"--theme-dir={Path(d).resolve()}" for d in args.theme_dir)
+        cmd.extend(args.arg)
 
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, env=proc_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report = []
         failed = False
         try:
-            wait_for_window()
+            wait_for_window(args.app_id)
             subprocess.run(
-                ["swaymsg", '[app_id="^sable-demo$"] fullscreen enable'],
+                ["swaymsg", f'[app_id="^{args.app_id}$"] fullscreen enable'],
                 check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -273,10 +386,20 @@ def main() -> int:
 
             for idx, step in enumerate(steps, 1):
                 name = step["name"]
+                run_argv = step.get("run")
                 keys = step.get("keys", "").strip()
                 hint_for = step.get("hint_for")
                 after_hint_keys = step.get("after_hint_keys", "").strip()
+                wait_app = step.get("wait_app")
 
+                if run_argv is not None:
+                    r = subprocess.run(run_argv, check=False)
+                    if r.returncode != 0:
+                        raise RuntimeError(
+                            f"step {name}: run command {run_argv!r} exited with status {r.returncode}"
+                        )
+
+                resp = None
                 if keys:
                     resp = send_cmd(sock_path, {"cmd": "keys", "seq": keys})
                     if not resp.get("ok"):
@@ -300,10 +423,14 @@ def main() -> int:
                     if not resp.get("ok"):
                         raise RuntimeError(f"step {name} after_hint_keys failed: {resp}")
 
-                if not keys and not hint_for and not after_hint_keys:
-                    resp = send_cmd(sock_path, {"cmd": "wait_frame"})
+                if wait_app is not None:
+                    timeout = float(step.get("wait_app_timeout", 8.0))
+                    state = wait_for_app_state(sock_path, wait_app, timeout=timeout)
+                else:
+                    if resp is None:
+                        resp = send_cmd(sock_path, {"cmd": "wait_frame"})
+                    state = resp["state"]
 
-                state = resp["state"]
                 time.sleep(0.08)
                 png_path = out_dir / f"{idx:02d}-{name}.png"
                 subprocess.run(["grim", str(png_path)], check=True)

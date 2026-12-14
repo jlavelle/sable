@@ -1232,7 +1232,7 @@ impl ModalApp for DemoApp {
                 let (hdr, title, body_code) = match item {
                     Some(pr) => {
                         let mut lines = Vec::new();
-                        for rep in 0..4 {
+                        for rep in 0..8 {
                             lines.push(format!("// chunk {}: {} ({})", rep + 1, pr.id, pr.branch));
                             for l in pr.diff.lines() {
                                 lines.push(l.to_owned());
@@ -1281,7 +1281,8 @@ impl ModalApp for DemoApp {
                                         .unwrap_or_else(|| "excerpt.rs".into()),
                                 )
                                 .first_line(96)
-                                .mark_lines(98..=103),
+                                .mark_lines(98..=103)
+                                .mark_lines(118..=120),
                         ),
                     ]),
                 );

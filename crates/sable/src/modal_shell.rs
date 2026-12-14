@@ -2933,12 +2933,26 @@ impl<A: ModalApp> ModalShell<A> {
                     .collect()
             })
             .unwrap_or_default();
-        let all_ids: Vec<String> = self
+        let active_layer_only = !self.overlays.is_empty();
+        let active_ids: Vec<String> = self
             .controls
             .iter()
+            .filter(|c| {
+                if active_layer_only {
+                    c.pane == PaneId::Overlay
+                } else {
+                    c.pane != PaneId::Overlay
+                }
+            })
             .map(|c| c.id.as_str().to_owned())
             .collect();
-        let visible_target_count = self.bounds_book.visible_pairs(&all_ids).len();
+        let visible_targets: Vec<String> = self
+            .bounds_book
+            .visible_pairs(&active_ids)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let visible_target_count = visible_targets.len();
         let selection_counts: BTreeMap<String, usize> = self
             .table_selections
             .iter()
@@ -3000,6 +3014,7 @@ impl<A: ModalApp> ModalShell<A> {
             theme: cx.theme().name.to_string(),
             active_hints_count: active_hints.len(),
             active_hints,
+            visible_targets,
             visible_target_count,
             total_target_count: self.controls.len(),
             subscriptions: {

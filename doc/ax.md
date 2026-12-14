@@ -4,7 +4,7 @@ sable puts the invariants of a keyboard-first modal GUI into Rust's type system 
 
 ## Structural laws
 
-1. Pure MVU boundary: applications implement `ModalApp` with `view(&self, screen, ui: &mut UiFrame<'_, Msg>)` and `update(&mut self, msg, ctx: &mut ShellCtx<Screen, Msg>)`. Table sorting permutes view indices without mutating application rows, and inline cell edits emit `Msg` via `on_commit`.
+1. Pure MVU boundary: applications implement `ModalApp` with `view(&self, screen, ui: &mut UiFrame<'_, Msg>)`, `update(&mut self, msg, ctx: &mut ShellCtx<Screen, Msg>)`, optional `subscriptions(&self)` (keyed background threads pumped onto the foreground), and optional `capture(&self, screen)` (declarative single-keystroke capture mode with a permanent legend). Table sorting permutes view indices without mutating application rows, and inline cell edits emit `Msg` via `on_commit`.
 2. Compile-time yank and search contract: every collection item implements `ModalItem` (`item_key`, `yank_item`, `search_haystack`, and optional `yank_selection`). A missing implementation fails compilation with `E0277` and an inline repair template from `#[diagnostic::on_unimplemented]`.
 3. Render-coupled controls: `UiFrame` builders are infallible and return `#[must_use] SableElement`. Duplicate control IDs and empty yank payloads record frame errors, and a dropped element leaves a ghost target without current-epoch bounds. `ModalShell::check_invariants` reports both.
 4. Zero-GPUI application wall: application crates depend only on `sable` and import `sable::prelude::*`. A `cargo metadata` check rejects any direct dependency other than `sable` that is or depends on a `gpui*` crate, across normal, dev, and build targets. The `clippy.toml` ban list and a check for `#[allow(disallowed_*)]` attributes back it up.
@@ -34,4 +34,4 @@ sable puts the invariants of a keyboard-first modal GUI into Rust's type system 
 4. `cargo clippy --workspace --all-targets --features sable/testkit -- -D warnings`
 5. `cargo test --workspace --features sable/testkit` and `cargo test --doc`
 6. `./scripts/check-compile-fail`, which checks for the `E0277` error and the `ModalItem` repair hint
-7. `./scripts/headless-sway ./scripts/sable-drive --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo`, which drives the demo in a private headless Sway session, checks the state after each scenario step, and saves a screenshot of each
+7. `./scripts/headless-sway ./scripts/sable-drive --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo`, which drives the demo (or any app passed via `--bin` and `--app-id`) in a private headless Sway session, checks the state after each scenario step, and saves a screenshot of each

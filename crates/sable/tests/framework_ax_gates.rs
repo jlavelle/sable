@@ -107,6 +107,7 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
         theme: "nebula-dark".into(),
         active_hints: HashMap::new(),
         active_hints_count: 0,
+        visible_targets: Vec::new(),
         visible_target_count: 10,
         total_target_count: 22,
         subscriptions: Vec::new(),
