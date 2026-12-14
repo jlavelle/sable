@@ -97,6 +97,7 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
         visual_range: Vec::new(),
         selection_counts,
         table_scroll_status: BTreeMap::new(),
+        content_scroll: BTreeMap::new(),
         non_yankable_actions: Vec::new(),
         splits: SplitLayout::default(),
         sidebar_visible: true,
@@ -173,6 +174,7 @@ fn ui_frame_error_paths() {
     let mut errors = Vec::new();
     let mut vim_fields = Vec::new();
     let mut tables = Vec::new();
+    let mut content_scrolls = Vec::new();
     let mut row_order = HashMap::new();
     let mut yank_hooks = HashMap::new();
 
@@ -182,6 +184,7 @@ fn ui_frame_error_paths() {
         &mut errors,
         &mut vim_fields,
         &mut tables,
+        &mut content_scrolls,
         &mut row_order,
         &mut yank_hooks,
     );

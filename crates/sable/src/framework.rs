@@ -232,6 +232,10 @@ impl Display for FrameError {
     }
 }
 
+pub(crate) fn content_clip_id(id: &str) -> String {
+    format!("clip:content:{id}")
+}
+
 /// Opaque element wrapper returned by `UiFrame` builders so app crates need zero direct `gpui` dependency.
 #[must_use = "mount returned SableElement in your view tree or `check_invariants` flags a ghost target"]
 pub struct SableElement(pub(crate) AnyElement);
@@ -818,6 +822,7 @@ pub struct ShellRenderEnv<'a, Msg> {
     pub table_sorts: &'a HashMap<&'static str, TableSort>,
     pub table_filters: &'a HashMap<&'static str, String>,
     pub table_scrolls: &'a HashMap<&'static str, ScrollHandle>,
+    pub content_scrolls: &'a mut HashMap<String, ScrollHandle>,
     pub vim_fields: &'a HashMap<String, Entity<VimInputState>>,
     pub cell_editor: Entity<VimInputState>,
     pub visual_ids: HashSet<String>,
@@ -838,17 +843,20 @@ pub struct UiFrame<'a, Msg: Clone + 'static> {
     env: Option<ShellRenderEnv<'a, Msg>>,
     pub(crate) requested_vim_fields: &'a mut Vec<(String, String, bool)>,
     pub(crate) requested_tables: &'a mut Vec<&'static str>,
+    pub(crate) requested_content_scrolls: &'a mut Vec<String>,
     pub(crate) table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
     table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
 }
 
 impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
+    #[allow(clippy::too_many_arguments)]
     pub fn headless(
         pane: PaneId,
         controls: &'a mut Vec<RegisteredControl<Msg>>,
         frame_errors: &'a mut Vec<FrameError>,
         requested_vim_fields: &'a mut Vec<(String, String, bool)>,
         requested_tables: &'a mut Vec<&'static str>,
+        requested_content_scrolls: &'a mut Vec<String>,
         table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
         table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
     ) -> Self {
@@ -862,6 +870,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             env: None,
             requested_vim_fields,
             requested_tables,
+            requested_content_scrolls,
             table_row_order,
             table_yank_hooks,
         }
@@ -874,6 +883,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         frame_errors: &'a mut Vec<FrameError>,
         requested_vim_fields: &'a mut Vec<(String, String, bool)>,
         requested_tables: &'a mut Vec<&'static str>,
+        requested_content_scrolls: &'a mut Vec<String>,
         table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
         table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
         env: ShellRenderEnv<'a, Msg>,
@@ -888,6 +898,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             env: Some(env),
             requested_vim_fields,
             requested_tables,
+            requested_content_scrolls,
             table_row_order,
             table_yank_hooks,
         }
@@ -943,6 +954,73 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         } else {
             inner
         }
+    }
+
+    pub fn scroll_content(&mut self, id: impl Into<String>, child: SableElement) -> SableElement {
+        let id = id.into();
+        self.requested_content_scrolls.push(id.clone());
+        let Some(env) = self.env.as_mut() else {
+            return child;
+        };
+        let clip_id = content_clip_id(&id);
+        let sh = env.content_scrolls.entry(id.clone()).or_default().clone();
+        let scroller = div()
+            .id(SharedString::from(format!("sable-content-scroll-{id}")))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&sh)
+            .child(child.into_any());
+        let colors = env.app_cx.theme().colors.clone();
+        let (cur_off, max_off) = (
+            (-f32::from(sh.offset().y)).max(0.0),
+            f32::from(sh.max_offset().y).abs(),
+        );
+        let clip_h = env
+            .bounds_book
+            .get_clip(&clip_id)
+            .map(|r| r.h)
+            .unwrap_or(320.0)
+            .max(60.0);
+        let mut row = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(probe_clip_only(&env.bounds_book, clip_id, scroller)),
+            );
+        if max_off > 1.0 {
+            let content_h = (clip_h + max_off).max(clip_h);
+            let thumb_h = ((clip_h / content_h) * clip_h).clamp(24.0, clip_h);
+            let track_travel = (clip_h - thumb_h).max(0.0);
+            let thumb_top = (cur_off / max_off).clamp(0.0, 1.0) * track_travel;
+            row = row.child(
+                div()
+                    .w(px(6.0))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(colors.bg_sunken)
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(1.0))
+                            .right(px(1.0))
+                            .top(px(thumb_top))
+                            .h(px(thumb_h))
+                            .rounded(px(3.0))
+                            .bg(colors.accent),
+                    ),
+            );
+        }
+        SableElement::from_any(row.into_any_element())
     }
 
     pub fn focused_id(&self) -> &str {
@@ -2829,6 +2907,8 @@ pub enum ShellEffect<S, Msg: Clone + 'static> {
     CloseOverlay(OverlayId),
     ClearSelection(&'static str),
     SetTableFilter(&'static str, String),
+    EnterVimField(String),
+    SetBottomVisible(bool),
     Yank(YankPayload),
     Status(String),
 }
@@ -2894,6 +2974,15 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     pub fn set_table_filter(&mut self, table_id: &'static str, query: impl Into<String>) {
         self.effects
             .push(ShellEffect::SetTableFilter(table_id, query.into()));
+    }
+
+    pub fn enter_vim_field(&mut self, control_id: impl Into<String>) {
+        self.effects
+            .push(ShellEffect::EnterVimField(control_id.into()));
+    }
+
+    pub fn set_bottom_visible(&mut self, visible: bool) {
+        self.effects.push(ShellEffect::SetBottomVisible(visible));
     }
 
     pub fn yank(&mut self, payload: YankPayload) {
@@ -3062,6 +3151,12 @@ pub struct TableScrollInfo {
     pub remaining_below: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ContentScrollInfo {
+    pub offset_px: f32,
+    pub max_offset_px: f32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ShellObservation {
     pub screen_id: String,
@@ -3078,6 +3173,7 @@ pub struct ShellObservation {
     pub visual_range: Vec<String>,
     pub selection_counts: BTreeMap<String, usize>,
     pub table_scroll_status: BTreeMap<String, TableScrollInfo>,
+    pub content_scroll: BTreeMap<String, ContentScrollInfo>,
     pub non_yankable_actions: Vec<String>,
     pub splits: SplitLayout,
     pub sidebar_visible: bool,
@@ -3154,12 +3250,13 @@ pub mod prelude {
     pub use crate::{
         core::sable_match,
         framework::{
-            ButtonStyle, Closed, ConfirmOption, ConfirmSpec, ControlId, CustomModalSpec,
-            DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FrameError,
-            InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp, ModalItem, OverlayId,
-            OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone, ScreenSpec, ShellCtx,
-            ShellEffect, ShellObservation, Subscription, TableColumn, TableScrollInfo, TableSpec,
-            UiFrame, YankFormat, YankPayload, YankSpec, format_bounded_digest,
+            ButtonStyle, Closed, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId,
+            CustomModalSpec, DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec,
+            FrameError, InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp,
+            ModalItem, OverlayId, OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone,
+            ScreenSpec, ShellCtx, ShellEffect, ShellObservation, Subscription, TableColumn,
+            TableScrollInfo, TableSpec, UiFrame, YankFormat, YankPayload, YankSpec,
+            format_bounded_digest,
         },
         shell::{PaneId, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
     };

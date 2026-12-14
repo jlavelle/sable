@@ -887,3 +887,189 @@ fn subscription_applies_in_order_closes_on_removal_and_restarts_on_rekey() {
     h.run_frame();
     assert_eq!(h.observe().app["received"], json!([10, 20, 30, 40]));
 }
+
+#[test]
+fn scroll_content_tracks_offset_and_keeps_invariants_clean() {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum ScrollScreen {
+        Main,
+    }
+    impl fmt::Display for ScrollScreen {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("main")
+        }
+    }
+
+    #[derive(Clone)]
+    enum ScrollMsg {
+        Noop,
+    }
+
+    struct ScrollApp;
+
+    impl ModalApp for ScrollApp {
+        type Screen = ScrollScreen;
+        type Msg = ScrollMsg;
+
+        fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+            vec![ScreenSpec {
+                id: ScrollScreen::Main,
+                slug: "main",
+                title: "Main",
+                has_sidebar: false,
+                default_bottom_open: false,
+            }]
+        }
+
+        fn local_keymap(&self, _: Self::Screen) -> LocalKeymap<Self::Msg> {
+            LocalKeymap::new()
+        }
+
+        fn update(&mut self, _: Self::Msg, _: &mut ShellCtx<Self::Screen, Self::Msg>) {}
+
+        fn view(&self, _: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement {
+            let mut items = vec![ui.action_button("body:top", "Top Action", None, ScrollMsg::Noop)];
+            for i in 1..=50 {
+                items.push(SableElement::text(format!("Scrollable line {i:02}")));
+            }
+            items.push(ui.action_button("body:bottom", "Bottom Action", None, ScrollMsg::Noop));
+            SableElement::fill_stack(vec![ui.scroll_content("body", SableElement::stack(items))])
+        }
+    }
+
+    let mut h =
+        ShellTestHarness::with_size(ScrollApp, gpui::size(gpui::px(800.0), gpui::px(360.0)));
+    h.assert_invariants("boot");
+    let before = h.observe();
+    assert_eq!(before.focused_id, "body:top");
+    let info = before
+        .content_scroll
+        .get("body")
+        .expect("body content scroll must be reported");
+    assert_eq!(info.offset_px, 0.0);
+    assert!(
+        info.max_offset_px > 100.0,
+        "tall content must overflow clip: {info:?}"
+    );
+
+    h.update_shell(|s, cx| s.scroll_content_by("body", 200.0, cx));
+    h.run_frame();
+    let after = h.observe();
+    let info_after = after
+        .content_scroll
+        .get("body")
+        .expect("body content scroll after scroll");
+    assert!(
+        info_after.offset_px > 100.0,
+        "content scroll offset must advance: {info_after:?}"
+    );
+    h.assert_invariants("after-content-scroll");
+}
+
+#[test]
+fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum EffScreen {
+        Main,
+    }
+    impl fmt::Display for EffScreen {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("main")
+        }
+    }
+
+    #[derive(Clone)]
+    enum EffMsg {
+        OpenNote,
+        CloseNote,
+        CommitNote(String),
+        Noop,
+    }
+
+    struct EffApp {
+        note: String,
+    }
+
+    impl ModalApp for EffApp {
+        type Screen = EffScreen;
+        type Msg = EffMsg;
+
+        fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+            vec![ScreenSpec {
+                id: EffScreen::Main,
+                slug: "main",
+                title: "Main",
+                has_sidebar: false,
+                default_bottom_open: false,
+            }]
+        }
+
+        fn local_keymap(&self, _: Self::Screen) -> LocalKeymap<Self::Msg> {
+            LocalKeymap::new()
+        }
+
+        fn update(&mut self, msg: Self::Msg, ctx: &mut ShellCtx<Self::Screen, Self::Msg>) {
+            match msg {
+                EffMsg::OpenNote => {
+                    ctx.set_bottom_visible(true);
+                    ctx.enter_vim_field("note:input");
+                }
+                EffMsg::CloseNote => {
+                    ctx.set_bottom_visible(false);
+                }
+                EffMsg::CommitNote(val) => {
+                    self.note = val;
+                }
+                EffMsg::Noop => {}
+            }
+        }
+
+        fn view(&self, _: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement {
+            ui.action_button("main:noop", "Noop", None, EffMsg::Noop)
+        }
+
+        fn view_pane(
+            &self,
+            screen: Self::Screen,
+            pane: PaneId,
+            ui: &mut UiFrame<'_, Self::Msg>,
+        ) -> Option<SableElement> {
+            match pane {
+                PaneId::Main => Some(self.view(screen, ui)),
+                PaneId::Bottom => {
+                    Some(ui.vim_field("note:input", "Note", &self.note, false, EffMsg::CommitNote))
+                }
+                _ => None,
+            }
+        }
+
+        fn observe(&self) -> serde_json::Value {
+            json!({ "note": self.note })
+        }
+    }
+
+    let mut h = ShellTestHarness::new(EffApp {
+        note: String::new(),
+    });
+    h.assert_invariants("boot");
+    assert!(!h.observe().bottom_split_visible);
+
+    h.update_shell(|s, cx| s.dispatch_app_msg(EffMsg::OpenNote, cx));
+    h.run_frame();
+    let obs = h.observe();
+    assert!(obs.bottom_split_visible);
+    assert_eq!(obs.mode_kind, "VimEdit");
+    assert_eq!(obs.focused_id, "note:input");
+    h.assert_invariants("lazy-vim-field-entered");
+
+    h.keystrokes("i");
+    h.simulate_input("saved");
+    h.keystrokes("escape enter");
+    assert_eq!(h.observe().app["note"].as_str(), Some("saved"));
+    h.assert_invariants("after-lazy-vim-commit");
+
+    h.update_shell(|s, cx| s.dispatch_app_msg(EffMsg::CloseNote, cx));
+    h.run_frame();
+    assert!(!h.observe().bottom_split_visible);
+    h.assert_invariants("after-bottom-closed");
+}

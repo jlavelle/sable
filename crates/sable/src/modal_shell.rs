@@ -45,11 +45,11 @@ use vim_engine_rs::registers::{SharedRegisterStore, memory_register_store};
 use crate::{
     driver::parse_key_sequence,
     framework::{
-        ButtonStyle, ConfirmOption, ConfirmSpec, ControlId, CustomModalSpec, DrawerSpec,
-        FrameError, ModalApp, OverlayId, OverlaySpec, PickerEntry, PickerSpec, RegisteredControl,
-        SableElement, ScreenSpec, ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg,
-        ShellRenderEnv, TableScrollInfo, UiFrame, YankPayload, YankSelectionHook, YankSpec,
-        format_bounded_digest,
+        ButtonStyle, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec,
+        DrawerSpec, FrameError, ModalApp, OverlayId, OverlaySpec, PickerEntry, PickerSpec,
+        RegisteredControl, SableElement, ScreenSpec, ShellCtx, ShellEffect, ShellObservation,
+        ShellOrAppMsg, ShellRenderEnv, TableScrollInfo, UiFrame, YankPayload, YankSelectionHook,
+        YankSpec, content_clip_id, format_bounded_digest,
     },
     primitives::{
         SableAppShell, SableBadge, SableButton, SableCluster, SableCode, SableKbd, SableStatusbar,
@@ -143,9 +143,12 @@ pub struct ModalShell<A: ModalApp> {
     table_sorts: HashMap<&'static str, TableSort>,
     table_filters: HashMap<&'static str, String>,
     table_scrolls: HashMap<&'static str, ScrollHandle>,
+    content_scrolls: HashMap<String, ScrollHandle>,
+    active_content_scrolls: Vec<String>,
     table_row_order: HashMap<&'static str, Vec<(String, YankPayload)>>,
     table_yank_hooks: HashMap<&'static str, YankSelectionHook>,
     vim_fields: HashMap<String, Entity<VimInputState>>,
+    pending_vim_field: Option<String>,
     cell_editor: Entity<VimInputState>,
     pub status_msg: String,
     pub last_search: String,
@@ -209,9 +212,12 @@ impl<A: ModalApp> ModalShell<A> {
             table_sorts: HashMap::new(),
             table_filters: HashMap::new(),
             table_scrolls: HashMap::new(),
+            content_scrolls: HashMap::new(),
+            active_content_scrolls: Vec::new(),
             table_row_order: HashMap::new(),
             table_yank_hooks: HashMap::new(),
             vim_fields: HashMap::new(),
+            pending_vim_field: None,
             cell_editor,
             status_msg:
                 "sable ready · h/j/k/l · f hints · V+RET select · SPC w r resize · SPC SPC palette"
@@ -454,6 +460,20 @@ impl<A: ModalApp> ModalShell<A> {
                     self.table_filters.insert(table_id, q);
                 }
             }
+            ShellEffect::EnterVimField(id) => {
+                if self.try_enter_vim_field_by_id(&id, cx) {
+                    self.pending_vim_field = None;
+                } else {
+                    self.pending_vim_field = Some(id);
+                }
+            }
+            ShellEffect::SetBottomVisible(visible) => {
+                self.show_bottom.insert(self.screen, visible);
+                if !visible && self.active_pane == PaneId::Bottom {
+                    self.exit_any_vim_edit(cx);
+                    self.focused_id.clear();
+                }
+            }
             ShellEffect::Yank(payload) => self.yank_payload(&payload, cx),
             ShellEffect::Status(msg) => self.status_msg = msg,
         }
@@ -576,6 +596,7 @@ impl<A: ModalApp> ModalShell<A> {
             return;
         }
         self.exit_any_vim_edit(cx);
+        self.pending_vim_field = None;
         self.screen_focus.insert(self.screen, self.snapshot_focus());
         self.previous_screen = self.screen;
         self.screen = next;
@@ -1354,6 +1375,47 @@ impl<A: ModalApp> ModalShell<A> {
             }
         }
         cx.notify();
+    }
+
+    pub fn scroll_content_by(&mut self, clip_id: &str, delta_px: f32, cx: &mut Context<Self>) {
+        let Some(handle) = self.content_scrolls.get(clip_id) else {
+            return;
+        };
+        let cur_y = f32::from(handle.offset().y);
+        let max_off = f32::from(handle.max_offset().y).abs();
+        let next_y = (cur_y - delta_px).clamp(-max_off, 0.0);
+        handle.set_offset(point(handle.offset().x, px(next_y)));
+        cx.notify();
+    }
+
+    fn scroll_capture_half_page(
+        &mut self,
+        clip_id: Option<&str>,
+        sign: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cid) = clip_id {
+            let half = self
+                .bounds_book
+                .get_clip(&content_clip_id(cid))
+                .map(|r| (r.h * 0.5).max(80.0))
+                .unwrap_or(200.0);
+            self.scroll_content_by(cid, sign * half, cx);
+        }
+    }
+
+    fn try_enter_vim_field_by_id(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.vim_fields.contains_key(id) {
+            return false;
+        }
+        let Some(ctrl) = self.controls.iter().find(|c| c.id.as_str() == id).cloned() else {
+            return false;
+        };
+        self.focused_id = id.to_owned();
+        self.active_pane = ctrl.pane;
+        self.active_region = ctrl.region;
+        self.enter_vim_field(None, cx);
+        true
     }
 
     fn enter_vim_field(&mut self, enter_cmd: Option<&str>, cx: &mut Context<Self>) {
@@ -2701,6 +2763,22 @@ impl<A: ModalApp> ModalShell<A> {
         missing
     }
 
+    fn compute_content_scroll_status(&self) -> BTreeMap<String, ContentScrollInfo> {
+        let mut out = BTreeMap::new();
+        for id in &self.active_content_scrolls {
+            if let Some(sh) = self.content_scrolls.get(id) {
+                out.insert(
+                    id.clone(),
+                    ContentScrollInfo {
+                        offset_px: (-f32::from(sh.offset().y)).max(0.0),
+                        max_offset_px: f32::from(sh.max_offset().y).abs(),
+                    },
+                );
+            }
+        }
+        out
+    }
+
     fn compute_table_scroll_status(&self) -> BTreeMap<String, TableScrollInfo> {
         let mut out = BTreeMap::new();
         for (&tid, rows) in &self.table_row_order {
@@ -2818,6 +2896,7 @@ impl<A: ModalApp> ModalShell<A> {
             visual_range: self.last_rendered_visual_ids.clone(),
             selection_counts,
             table_scroll_status: self.compute_table_scroll_status(),
+            content_scroll: self.compute_content_scroll_status(),
             non_yankable_actions,
             splits: self.splits.clone(),
             sidebar_visible: !self.zoom_main
@@ -2872,12 +2951,14 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_overlay(
         &mut self,
         ov: &sable_core::shell::LayerFrame<OverlayId, ActiveOverlayBody<A::Msg>>,
         view: &Entity<Self>,
         overlay_vim_fields: &mut Vec<(String, String, bool)>,
         overlay_tables: &mut Vec<&'static str>,
+        overlay_content_scrolls: &mut Vec<String>,
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3551,6 +3632,7 @@ impl<A: ModalApp> ModalShell<A> {
                         table_sorts: &self.table_sorts,
                         table_filters: &self.table_filters,
                         table_scrolls: &self.table_scrolls,
+                        content_scrolls: &mut self.content_scrolls,
                         vim_fields: &self.vim_fields,
                         cell_editor: self.cell_editor.clone(),
                         visual_ids: HashSet::new(),
@@ -3564,6 +3646,7 @@ impl<A: ModalApp> ModalShell<A> {
                         &mut modal_errors,
                         overlay_vim_fields,
                         overlay_tables,
+                        overlay_content_scrolls,
                         &mut modal_order,
                         &mut modal_yank_hooks,
                         env,
@@ -4037,6 +4120,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         // Render app panes via disjointly borrowed UiFrame (never holds &mut self.app!)
         let mut requested_vim_fields: Vec<(String, String, bool)> = Vec::new();
         let mut requested_tables: Vec<&'static str> = Vec::new();
+        let mut requested_content_scrolls: Vec<String> = Vec::new();
         let mut new_table_order: HashMap<&'static str, Vec<(String, YankPayload)>> = HashMap::new();
         let mut new_table_yank_hooks: HashMap<&'static str, YankSelectionHook> = HashMap::new();
         let mut base_controls: Vec<RegisteredControl<A::Msg>> = toolbar_controls;
@@ -4069,6 +4153,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 table_sorts: &self.table_sorts,
                 table_filters: &self.table_filters,
                 table_scrolls: &self.table_scrolls,
+                content_scrolls: &mut self.content_scrolls,
                 vim_fields: &self.vim_fields,
                 cell_editor: self.cell_editor.clone(),
                 visual_ids,
@@ -4081,6 +4166,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 &mut frame_errors,
                 &mut requested_vim_fields,
                 &mut requested_tables,
+                &mut requested_content_scrolls,
                 &mut new_table_order,
                 &mut new_table_yank_hooks,
                 env,
@@ -4219,6 +4305,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let mut overlay_els: Vec<AnyElement> = Vec::new();
         let mut overlay_vim_fields: Vec<(String, String, bool)> = Vec::new();
         let mut overlay_tables: Vec<&'static str> = Vec::new();
+        let mut overlay_content_scrolls: Vec<String> = Vec::new();
         for (idx, ov) in overlays_snap.iter().enumerate() {
             if idx + 1 == overlays_snap.len() {
                 self.controls.clear();
@@ -4228,6 +4315,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 &view,
                 &mut overlay_vim_fields,
                 &mut overlay_tables,
+                &mut overlay_content_scrolls,
                 cx,
             ));
         }
@@ -4256,6 +4344,14 @@ impl<A: ModalApp> Render for ModalShell<A> {
         for tid in overlay_tables {
             self.table_scrolls.entry(tid).or_default();
             self.table_selections.entry(tid).or_default();
+        }
+        requested_content_scrolls.extend(overlay_content_scrolls);
+        self.active_content_scrolls = requested_content_scrolls;
+
+        if let Some(pending_id) = self.pending_vim_field.take()
+            && self.try_enter_vim_field_by_id(&pending_id, cx)
+        {
+            need_refresh = true;
         }
 
         // Ensure focused_id points to a valid control in active layer
