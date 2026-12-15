@@ -1313,3 +1313,313 @@ fn visible_targets_tracks_active_layer_only() {
         "overlay layer must exclude background controls"
     );
 }
+
+#[test]
+fn ux_toggles_hidden_and_inert_by_default_but_opt_in_cycles() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    let initial = h.read_shell(|s, _| s.ux);
+    assert!(!h.read_shell(|s, _| s.show_ux_toggles()));
+
+    // Default: F1/F2/F3, SPC t 1, and Command Palette "axis 1" must leave UxConfig unchanged.
+    h.keystrokes("f1 f2 f3 space t 1");
+    assert_eq!(h.read_shell(|s, _| s.ux), initial);
+
+    h.keystrokes("space space");
+    h.simulate_input("axis 1");
+    h.keystrokes("enter escape");
+    assert_eq!(h.read_shell(|s, _| s.ux), initial);
+
+    // Opt-in: enabling show_ux_toggles allows F1 and F3 to cycle FieldCoupling and HintSemantics.
+    h.update_shell(|s, cx| {
+        s.set_show_ux_toggles(true);
+        cx.notify();
+    });
+    h.run_frame();
+    h.keystrokes("f1 f3");
+    let after = h.read_shell(|s, _| s.ux);
+    assert_ne!(after.field_coupling, initial.field_coupling);
+    assert_ne!(after.hint_semantics, initial.hint_semantics);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SingleScreen {
+    Main,
+}
+
+impl fmt::Display for SingleScreen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("main")
+    }
+}
+
+fn single_screen_spec() -> Vec<ScreenSpec<SingleScreen>> {
+    vec![ScreenSpec {
+        id: SingleScreen::Main,
+        slug: "main",
+        title: "Main",
+        has_sidebar: false,
+        default_bottom_open: false,
+    }]
+}
+
+#[test]
+fn in_pane_and_scroll_area_propagate_height_and_unbounded_scroll_fails_invariant() {
+    #[derive(Clone)]
+    enum M {
+        Noop,
+    }
+    struct App {
+        bounded: bool,
+    }
+    impl ModalApp for App {
+        type Screen = SingleScreen;
+        type Msg = M;
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<M> {
+            LocalKeymap::new()
+        }
+        fn update(&mut self, _: M, _: &mut ShellCtx<SingleScreen, M>) {}
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<'_, M>) -> SableElement {
+            ui.in_pane(PaneId::Main, |ui| {
+                let body = ui.scroll_area("pure-body", |_| {
+                    let lines = (1..=60)
+                        .map(|i| SableElement::text(format!("Tall pure content line {i:02}")))
+                        .collect();
+                    SableElement::stack(lines)
+                });
+                let footer = ui.action_button("foot:ok", "Done", None, M::Noop);
+                if self.bounded {
+                    SableElement::padded_fill(SableElement::fill_stack(vec![body, footer]))
+                } else {
+                    SableElement::padded(SableElement::stack(vec![body, footer]))
+                }
+            })
+        }
+    }
+
+    let mut bounded = ShellTestHarness::with_size(
+        App { bounded: true },
+        gpui::size(gpui::px(800.0), gpui::px(360.0)),
+    );
+    bounded.assert_invariants("bounded-zero-control-scroll-area");
+    let info = bounded.observe().content_scroll["pure-body"].clone();
+    assert!(
+        info.max_offset_px > 100.0,
+        "zero-control scroll_area inside in_pane + padded_fill/fill_stack must overflow: {info:?}"
+    );
+
+    let mut unbounded = ShellTestHarness::with_size(
+        App { bounded: false },
+        gpui::size(gpui::px(800.0), gpui::px(360.0)),
+    );
+    let errs = unbounded
+        .check_invariants()
+        .expect_err("unbounded scroll_area must fail [SCROLL-UNBOUNDED]");
+    assert!(
+        errs.iter().any(|e| e.contains("[SCROLL-UNBOUNDED]")),
+        "expected [SCROLL-UNBOUNDED], got: {errs:?}"
+    );
+}
+
+#[test]
+fn normal_mode_scrolls_content_reaches_text_only_panes_and_resumes_capture() {
+    #[derive(Clone)]
+    enum M {
+        Accept,
+    }
+    struct App;
+    impl ModalApp for App {
+        type Screen = SingleScreen;
+        type Msg = M;
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<M> {
+            LocalKeymap::new()
+        }
+        fn capture(&self, _: SingleScreen) -> Option<CaptureSpec<M>> {
+            let mut spec = CaptureSpec::new("item:1");
+            spec.bind(CaptureKey::Char('a'), "Accept", M::Accept)
+                .unwrap();
+            spec.scroll_target("main-body");
+            Some(spec)
+        }
+        fn update(&mut self, _: M, _: &mut ShellCtx<SingleScreen, M>) {}
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<'_, M>) -> SableElement {
+            let body = ui.scroll_area("main-body", |_| {
+                let lines = (1..=60)
+                    .map(|i| SableElement::text(format!("Main body line {i:02}")))
+                    .collect();
+                SableElement::stack(lines)
+            });
+            let footer = ui.action_button("main:accept", "Accept", None, M::Accept);
+            SableElement::padded_fill(SableElement::fill_stack(vec![body, footer]))
+        }
+        fn view_pane(
+            &self,
+            screen: SingleScreen,
+            pane: PaneId,
+            ui: &mut UiFrame<'_, M>,
+        ) -> Option<SableElement> {
+            match pane {
+                PaneId::Main => Some(self.view(screen, ui)),
+                PaneId::Inspector => {
+                    Some(SableElement::padded_fill(SableElement::fill_stack(vec![
+                        ui.scroll_area("insp-body", |_| {
+                            let lines = (1..=60)
+                                .map(|i| SableElement::text(format!("Rubric line {i:02}")))
+                                .collect();
+                            SableElement::stack(lines)
+                        }),
+                    ])))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    let mut h = ShellTestHarness::with_size(App, gpui::size(gpui::px(900.0), gpui::px(360.0)));
+    h.assert_invariants("boot-capture");
+    assert_eq!(h.observe().mode_kind, "Capture");
+
+    // Capture ctrl-d scrolls the scroll_area.
+    h.keystrokes("ctrl-d");
+    let cap_off = h.observe().content_scroll["main-body"].offset_px;
+    assert!(cap_off > 50.0, "capture ctrl-d must scroll: {cap_off}");
+
+    // Esc enters Normal mode; focus lands on scroll:main-body (first control in Main).
+    h.keystrokes("escape");
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    assert!(h.observe().capture_suspended);
+    assert_eq!(h.observe().focused_id, "scroll:main-body");
+
+    // Normal mode gg, j, k, ctrl-d, ctrl-u, ctrl-f, ctrl-b, G, and J/K all drive main-body.
+    h.keystrokes("g g");
+    assert_eq!(h.observe().content_scroll["main-body"].offset_px, 0.0);
+
+    h.keystrokes("j");
+    let after_j = h.observe().content_scroll["main-body"].offset_px;
+    assert!(after_j > 0.0, "j on ScrollRegion must scroll down");
+
+    h.keystrokes("k");
+    assert!(h.observe().content_scroll["main-body"].offset_px < after_j);
+
+    h.keystrokes("ctrl-f");
+    let after_cf = h.observe().content_scroll["main-body"].offset_px;
+    assert!(after_cf > 100.0, "ctrl-f must page down: {after_cf}");
+
+    h.keystrokes("ctrl-b");
+    assert!(h.observe().content_scroll["main-body"].offset_px < after_cf);
+
+    h.keystrokes("shift-g");
+    let max_off = h.observe().content_scroll["main-body"].max_offset_px;
+    let at_end = h.observe().content_scroll["main-body"].offset_px;
+    assert!((at_end - max_off).abs() < 2.0, "G must jump to bottom");
+
+    // At the bottom edge of ScrollRegion, j spills focus down to the footer button.
+    h.keystrokes("j");
+    assert_eq!(h.observe().focused_id, "main:accept");
+
+    // Ctrl-l crosses into the text-only Inspector pane and scrolls insp-body.
+    h.keystrokes("ctrl-l");
+    assert_eq!(h.observe().active_pane, PaneId::Inspector);
+    assert_eq!(h.observe().focused_id, "scroll:insp-body");
+    h.keystrokes("ctrl-d");
+    assert!(
+        h.observe().content_scroll["insp-body"].offset_px > 50.0,
+        "Inspector ScrollRegion must scroll in Normal mode"
+    );
+
+    // SPC c resumes Capture; Esc + :capture also resumes Capture.
+    h.keystrokes("space c");
+    assert_eq!(h.observe().mode_kind, "Capture");
+    assert!(!h.observe().capture_suspended);
+
+    h.keystrokes("escape :");
+    h.simulate_input("capture");
+    h.keystrokes("enter");
+    assert_eq!(h.observe().mode_kind, "Capture");
+    assert!(!h.observe().capture_suspended);
+    h.assert_invariants("end");
+}
+
+#[test]
+fn scroll_area_with_controls_navigates_offscreen_and_tracks_focus_on_scroll() {
+    #[derive(Clone)]
+    enum M {
+        Pick,
+        Footer,
+    }
+    struct App;
+    impl ModalApp for App {
+        type Screen = SingleScreen;
+        type Msg = M;
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<M> {
+            LocalKeymap::new()
+        }
+        fn update(&mut self, _: M, _: &mut ShellCtx<SingleScreen, M>) {}
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<'_, M>) -> SableElement {
+            let list = ui.scroll_area("btn-list", |ui| {
+                let rows = (0..20)
+                    .map(|i| {
+                        ui.action_button(
+                            format!("item:{i:02}"),
+                            format!("Item {i:02}"),
+                            None,
+                            M::Pick,
+                        )
+                    })
+                    .collect();
+                SableElement::stack(rows)
+            });
+            let footer = ui.action_button("list:footer", "Footer Action", None, M::Footer);
+            SableElement::padded_fill(SableElement::fill_stack(vec![list, footer]))
+        }
+    }
+
+    let mut h = ShellTestHarness::with_size(App, gpui::size(gpui::px(800.0), gpui::px(320.0)));
+    h.assert_invariants("boot-mixed-scroll");
+    assert_eq!(h.observe().focused_id, "item:00");
+    assert!(h.observe().content_scroll["btn-list"].max_offset_px > 100.0);
+
+    // Stepping j through all 20 in-clip items must NOT jump early to list:footer.
+    for i in 1..20 {
+        h.keystrokes("j");
+        assert_eq!(
+            h.observe().focused_id,
+            format!("item:{i:02}"),
+            "j at step {i} must stay inside clip until last item"
+        );
+        h.assert_invariants(&format!("step-{i}"));
+    }
+    assert!(
+        h.observe().content_scroll["btn-list"].offset_px > 100.0,
+        "navigating to off-screen item:19 must auto-reveal"
+    );
+
+    // One more j from the last in-clip item spills cleanly to list:footer.
+    h.keystrokes("j");
+    assert_eq!(h.observe().focused_id, "list:footer");
+
+    // Return into clip and jump to top via gg: focus tracks back to the top visible item.
+    h.keystrokes("k g g");
+    assert_eq!(h.observe().focused_id, "item:00");
+    h.keystrokes("ctrl-d");
+    let after = h.observe();
+    assert!(after.content_scroll["btn-list"].offset_px > 50.0);
+    assert_ne!(
+        after.focused_id, "item:00",
+        "ctrl-d scrolling past item:00 must move focus to a visible in-clip button"
+    );
+    assert!(
+        after.focused_id.starts_with("item:"),
+        "expected in-clip item focus after ctrl-d, got {}",
+        after.focused_id
+    );
+    h.assert_invariants("after-mixed-ctrl-d");
+}

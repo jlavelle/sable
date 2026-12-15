@@ -34,8 +34,8 @@ use crate::{
         SableSparkline, SableStatus, SableSwitch,
     },
     target::{
-        BoundsBook, RowProbeOpts, TargetKind, probe_clip_only, probe_clipped_target, probe_only,
-        probe_row_target, probe_target, section_caption,
+        BoundsBook, RowProbeOpts, TargetKind, probe_clip_only, probe_clipped_target, probe_pane,
+        probe_row_target, probe_target, probe_target_fill, section_caption,
     },
     theme::ThemeExt as _,
     vim_input::{VimInput, VimInputState},
@@ -304,6 +304,10 @@ pub(crate) fn content_clip_id(id: &str) -> String {
     format!("clip:content:{id}")
 }
 
+pub(crate) fn content_scroll_id_from_clip(clip_id: &str) -> Option<&str> {
+    clip_id.strip_prefix("clip:content:")
+}
+
 /// Opaque element wrapper returned by `UiFrame` builders so app crates need zero direct `gpui` dependency.
 #[must_use = "mount returned SableElement in your view tree or `check_invariants` flags a ghost target"]
 pub struct SableElement(pub(crate) AnyElement);
@@ -412,12 +416,17 @@ impl SableElement {
         Self(div().w_full().p(px(10.0)).child(child.0).into_any_element())
     }
 
+    pub fn grow(child: SableElement) -> Self {
+        Self(div().flex_1().min_w_0().child(child.0).into_any_element())
+    }
+
     pub fn text(content: impl Into<String>) -> Self {
         #[derive(IntoElement)]
         struct ThemedText(String);
         impl RenderOnce for ThemedText {
             fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
                 div()
+                    .min_w_0()
                     .text_size(px(12.5))
                     .text_color(cx.theme().colors.fg)
                     .child(self.0)
@@ -432,6 +441,7 @@ impl SableElement {
         impl RenderOnce for ThemedMutedText {
             fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
                 div()
+                    .min_w_0()
                     .text_size(px(11.0))
                     .text_color(cx.theme().colors.fg_muted)
                     .child(self.0)
@@ -488,6 +498,7 @@ impl SableElement {
                     };
                     let mut row = div()
                         .w_full()
+                        .min_w_0()
                         .px(px(4.0))
                         .py(px(1.0))
                         .rounded(px(2.0))
@@ -934,7 +945,8 @@ pub struct UiFrame<'a, Msg: Clone + 'static> {
     env: Option<ShellRenderEnv<'a, Msg>>,
     pub(crate) requested_vim_fields: &'a mut Vec<(String, String, bool)>,
     pub(crate) requested_tables: &'a mut Vec<&'static str>,
-    pub(crate) requested_content_scrolls: &'a mut Vec<String>,
+    pub(crate) requested_content_scrolls: Option<&'a mut Vec<String>>,
+    requested_content_scroll_entries: Option<&'a mut Vec<(String, PaneId)>>,
     pub(crate) table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
     table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
 }
@@ -961,7 +973,8 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             env: None,
             requested_vim_fields,
             requested_tables,
-            requested_content_scrolls,
+            requested_content_scrolls: Some(requested_content_scrolls),
+            requested_content_scroll_entries: None,
             table_row_order,
             table_yank_hooks,
         }
@@ -974,7 +987,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         frame_errors: &'a mut Vec<FrameError>,
         requested_vim_fields: &'a mut Vec<(String, String, bool)>,
         requested_tables: &'a mut Vec<&'static str>,
-        requested_content_scrolls: &'a mut Vec<String>,
+        requested_content_scroll_entries: &'a mut Vec<(String, PaneId)>,
         table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
         table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
         env: ShellRenderEnv<'a, Msg>,
@@ -989,7 +1002,8 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             env: Some(env),
             requested_vim_fields,
             requested_tables,
-            requested_content_scrolls,
+            requested_content_scrolls: None,
+            requested_content_scroll_entries: Some(requested_content_scroll_entries),
             table_row_order,
             table_yank_hooks,
         }
@@ -1000,6 +1014,15 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         pane: PaneId,
         f: impl FnOnce(&mut Self) -> SableElement,
     ) -> SableElement {
+        self.in_pane_opt(pane, |ui| Some(f(ui)))
+            .unwrap_or_else(SableElement::empty)
+    }
+
+    pub(crate) fn in_pane_opt(
+        &mut self,
+        pane: PaneId,
+        f: impl FnOnce(&mut Self) -> Option<SableElement>,
+    ) -> Option<SableElement> {
         let prev_pane = self.active_pane;
         let prev_region = self.active_region.clone();
         let prev_clip = self.active_clip.clone();
@@ -1010,14 +1033,16 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         self.active_pane = prev_pane;
         self.active_region = prev_region;
         self.active_clip = prev_clip;
-        if let Some(env) = &self.env {
-            SableElement::from_any(
-                probe_only(&env.bounds_book, pane.region_target_id(), el.into_any())
-                    .into_any_element(),
-            )
-        } else {
-            el
-        }
+        el.map(|inner| {
+            if let Some(env) = &self.env {
+                SableElement::from_any(
+                    probe_pane(&env.bounds_book, pane.region_target_id(), inner.into_any())
+                        .into_any_element(),
+                )
+            } else {
+                inner
+            }
+        })
     }
 
     pub fn in_scroll_clip(
@@ -1047,9 +1072,66 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         }
     }
 
+    pub fn scroll_area(
+        &mut self,
+        id: impl Into<String>,
+        f: impl FnOnce(&mut Self) -> SableElement,
+    ) -> SableElement {
+        let id = id.into();
+        let clip_id = content_clip_id(&id);
+        let prev_clip = self.active_clip.replace(clip_id);
+        let before_controls = self.controls.len();
+        let child = f(self);
+        self.active_clip = prev_clip;
+        let has_inner_controls = self.controls.len() > before_controls;
+        let scrolled = self.scroll_content(id.clone(), child);
+        if has_inner_controls {
+            return scrolled;
+        }
+        let ctrl_id = ControlId::new(format!("scroll:{id}"));
+        let ctrl = self.blank_control(
+            ctrl_id.clone(),
+            format!("Scroll {id}"),
+            format!("scroll {id}").to_lowercase(),
+            YankSpec::navigation_only(),
+            TargetKind::ScrollRegion {
+                scroll_id: id.clone(),
+            },
+            None,
+        );
+        let registered = self.emit_control(ctrl).is_some();
+        if registered && let Some(env) = &self.env {
+            let focused = env.focused_id == ctrl_id.as_str();
+            SableElement::from_any(
+                probe_target_fill(
+                    &env.bounds_book,
+                    ctrl_id.as_str(),
+                    focused,
+                    false,
+                    env.app_cx,
+                    scrolled.into_any(),
+                )
+                .into_any_element(),
+            )
+        } else {
+            scrolled
+        }
+    }
+
     pub fn scroll_content(&mut self, id: impl Into<String>, child: SableElement) -> SableElement {
         let id = id.into();
-        self.requested_content_scrolls.push(id.clone());
+        if let Some(scrolls) = self.requested_content_scrolls.as_deref_mut()
+            && !scrolls.contains(&id)
+        {
+            scrolls.push(id.clone());
+        }
+        if let Some(entries) = self.requested_content_scroll_entries.as_deref_mut() {
+            if let Some((_, pane)) = entries.iter_mut().find(|(existing, _)| existing == &id) {
+                *pane = self.active_pane;
+            } else {
+                entries.push((id.clone(), self.active_pane));
+            }
+        }
         let Some(env) = self.env.as_mut() else {
             return child;
         };

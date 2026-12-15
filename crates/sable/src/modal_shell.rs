@@ -49,7 +49,8 @@ use crate::{
         ContentScrollInfo, ControlId, CustomModalSpec, DrawerSpec, FrameError, ModalApp, OverlayId,
         OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SableElement, ScreenSpec,
         ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv, TableScrollInfo,
-        UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id, format_bounded_digest,
+        UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id,
+        content_scroll_id_from_clip, format_bounded_digest,
     },
     primitives::{
         SableAppShell, SableBadge, SableButton, SableCluster, SableCode, SableKbd, SableStatusbar,
@@ -59,6 +60,18 @@ use crate::{
     theme::{ThemeExt as _, ThemeMode, ThemeSet, load_theme_dir, overlay_shadow},
     vim_input::{VimInputState, VimKeyOutcome, read_unnamed_register, yank_into_shared_store},
 };
+
+const SCROLL_EDGE_EPS_PX: f32 = 0.5;
+
+fn pane_slot(bg: gpui::Hsla) -> gpui::Div {
+    div()
+        .min_h_0()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .bg(bg)
+        .overflow_hidden()
+}
 
 #[derive(Clone, Debug)]
 enum ActiveOverlaySpec<Msg: Clone + 'static> {
@@ -144,7 +157,7 @@ pub struct ModalShell<A: ModalApp> {
     table_filters: HashMap<&'static str, String>,
     table_scrolls: HashMap<&'static str, ScrollHandle>,
     content_scrolls: HashMap<String, ScrollHandle>,
-    active_content_scrolls: Vec<String>,
+    active_content_scrolls: Vec<(String, PaneId)>,
     table_row_order: HashMap<&'static str, Vec<(String, YankPayload)>>,
     table_yank_hooks: HashMap<&'static str, YankSelectionHook>,
     vim_fields: HashMap<String, Entity<VimInputState>>,
@@ -156,6 +169,7 @@ pub struct ModalShell<A: ModalApp> {
     subscriptions: HashMap<String, ActiveSubscription>,
     capture_suspended: bool,
     last_capture_id: Option<String>,
+    show_ux_toggles: bool,
 }
 
 impl<A: ModalApp> Focusable for ModalShell<A> {
@@ -229,6 +243,7 @@ impl<A: ModalApp> ModalShell<A> {
             subscriptions: HashMap::new(),
             capture_suspended: false,
             last_capture_id: None,
+            show_ux_toggles: false,
         };
         shell.reconcile_subscriptions(cx);
         shell.sync_capture_state();
@@ -237,6 +252,28 @@ impl<A: ModalApp> ModalShell<A> {
 
     pub fn focus_handle_clone(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    pub fn set_show_ux_toggles(&mut self, show: bool) {
+        self.show_ux_toggles = show;
+    }
+
+    pub fn show_ux_toggles(&self) -> bool {
+        self.show_ux_toggles
+    }
+
+    fn has_capture(&self) -> bool {
+        self.app.capture(self.screen).is_some()
+    }
+
+    fn is_shell_cmd_visible(&self, cmd: ShellCmd) -> bool {
+        if cmd.is_ux_toggle() && !self.show_ux_toggles {
+            return false;
+        }
+        if cmd == ShellCmd::ResumeCapture && !self.has_capture() {
+            return false;
+        }
+        true
     }
 
     pub fn app(&self) -> &A {
@@ -671,8 +708,15 @@ impl<A: ModalApp> ModalShell<A> {
                 on_pick: ShellOrAppMsg::ShellCommand(format!("screen:{}", spec.slug)),
             });
         }
+        let has_capture = self.app.capture(self.screen).is_some();
         for b in universal_leader_bindings() {
             if b.id == "palette" {
+                continue;
+            }
+            if !self.show_ux_toggles && matches!(b.id.as_str(), "ux-field" | "ux-nav" | "ux-hint") {
+                continue;
+            }
+            if !has_capture && b.id == "capture-resume" {
                 continue;
             }
             let keys = b.leader.as_deref().map(|l| format!("SPC {l}"));
@@ -873,17 +917,27 @@ impl<A: ModalApp> ModalShell<A> {
                 cx.toggle_theme();
                 self.status_msg = theme_status(cx);
             }
-            ShellCmd::UxField => {
+            ShellCmd::UxField if self.show_ux_toggles => {
                 self.ux.field_coupling = self.ux.field_coupling.cycle();
                 self.status_msg = format!("Axis 1 -> {}", self.ux.field_coupling.short());
             }
-            ShellCmd::UxNav => {
+            ShellCmd::UxNav if self.show_ux_toggles => {
                 self.ux.nav_topology = self.ux.nav_topology.cycle();
                 self.status_msg = format!("Axis 2 -> {}", self.ux.nav_topology.short());
             }
-            ShellCmd::UxHint => {
+            ShellCmd::UxHint if self.show_ux_toggles => {
                 self.ux.hint_semantics = self.ux.hint_semantics.cycle();
                 self.status_msg = format!("Axis 3 -> {}", self.ux.hint_semantics.short());
+            }
+            ShellCmd::UxField | ShellCmd::UxNav | ShellCmd::UxHint => return,
+            ShellCmd::ResumeCapture => {
+                if self.has_capture() {
+                    self.capture_suspended = false;
+                    self.mode = self.rest_mode();
+                    self.status_msg = "Capture mode active (Esc for normal)".into();
+                } else {
+                    self.status_msg = "This screen has no capture mode".into();
+                }
             }
             ShellCmd::HelpKeys => self.open_help_overlay(cx),
         }
@@ -951,7 +1005,7 @@ impl<A: ModalApp> ModalShell<A> {
             .collect()
     }
 
-    fn set_focus_id(&mut self, id: String, cx: &mut Context<Self>) {
+    fn assign_focus(&mut self, id: String) -> bool {
         if let Some(c) = self.controls.iter().find(|c| c.id.as_str() == id).cloned() {
             self.focused_id = id;
             self.active_pane = c.pane;
@@ -959,26 +1013,46 @@ impl<A: ModalApp> ModalShell<A> {
             if c.table_row_key.is_none() {
                 self.cell_col = None;
             }
-            self.reveal_focused_in_scroll();
+            true
         } else {
             self.focused_id = id;
+            false
+        }
+    }
+
+    fn set_focus_id(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.assign_focus(id) {
+            self.reveal_focused_in_scroll();
         }
         cx.notify();
+    }
+
+    fn set_focus_id_no_reveal(&mut self, id: String) {
+        self.assign_focus(id);
+        self.want_x = None;
+        self.want_y = None;
     }
 
     fn reveal_focused_in_scroll(&self) {
         let Some(ctrl) = self.focused_control() else {
             return;
         };
-        let (Some(tid), Some(clip_id)) = (ctrl.table_id, ctrl.scroll_clip.clone()) else {
+        let Some(clip_id) = ctrl.scroll_clip.as_deref() else {
             return;
         };
-        let Some(handle) = self.table_scrolls.get(tid) else {
+        let handle = if let Some(tid) = ctrl.table_id {
+            self.table_scrolls.get(tid)
+        } else if let Some(scroll_id) = content_scroll_id_from_clip(clip_id) {
+            self.content_scrolls.get(scroll_id)
+        } else {
+            None
+        };
+        let Some(handle) = handle else {
             return;
         };
         let (Some(rect), Some(clip)) = (
             self.bounds_book.get(ctrl.id.as_str()),
-            self.bounds_book.get_clip(clip_id.as_str()),
+            self.bounds_book.get_clip(clip_id),
         ) else {
             return;
         };
@@ -1117,13 +1191,35 @@ impl<A: ModalApp> ModalShell<A> {
                 } else {
                     self.want_x.or(Some(anchor_x))
                 };
-                let next_in_pane = spatial_neighbor_in_pane(
-                    Some(&self.focused_id),
-                    origin,
-                    dir,
-                    want,
-                    &same_pane_pairs,
-                );
+                let next_in_clip = self
+                    .focused_control()
+                    .and_then(|c| c.scroll_clip.as_deref())
+                    .filter(|cid| content_scroll_id_from_clip(cid).is_some())
+                    .and_then(|cid| {
+                        let same_clip_ids: Vec<String> = self
+                            .controls
+                            .iter()
+                            .filter(|c| c.scroll_clip.as_deref() == Some(cid))
+                            .map(|c| c.id.as_str().to_owned())
+                            .collect();
+                        let clip_pairs = self.bounds_book.pairs(&same_clip_ids);
+                        spatial_neighbor_in_pane(
+                            Some(&self.focused_id),
+                            origin,
+                            dir,
+                            want,
+                            &clip_pairs,
+                        )
+                    });
+                let next_in_pane = next_in_clip.or_else(|| {
+                    spatial_neighbor_in_pane(
+                        Some(&self.focused_id),
+                        origin,
+                        dir,
+                        want,
+                        &same_pane_pairs,
+                    )
+                });
                 if let Some(next_id) = next_in_pane.or_else(|| {
                     spatial_neighbor_with_want(
                         Some(&self.focused_id),
@@ -1364,18 +1460,6 @@ impl<A: ModalApp> ModalShell<A> {
                 self.open_help_overlay(cx);
                 return;
             }
-            "nav:ux:field" => {
-                self.run_shell_command("ux-field", cx);
-                return;
-            }
-            "nav:ux:nav" => {
-                self.run_shell_command("ux-nav", cx);
-                return;
-            }
-            "nav:ux:hint" => {
-                self.run_shell_command("ux-hint", cx);
-                return;
-            }
             _ => {}
         }
         // Table column header sort toggle
@@ -1414,15 +1498,148 @@ impl<A: ModalApp> ModalShell<A> {
         cx.notify();
     }
 
-    pub fn scroll_content_by(&mut self, clip_id: &str, delta_px: f32, cx: &mut Context<Self>) {
-        let Some(handle) = self.content_scrolls.get(clip_id) else {
+    fn content_offsets(handle: &ScrollHandle) -> (f32, f32) {
+        (
+            (-f32::from(handle.offset().y)).max(0.0),
+            f32::from(handle.max_offset().y).abs(),
+        )
+    }
+
+    fn active_scroll_id(&self) -> Option<String> {
+        if let Some(ctrl) = self.focused_control() {
+            if let TargetKind::ScrollRegion { scroll_id } = &ctrl.kind {
+                return Some(scroll_id.clone());
+            }
+            if let Some(scroll_id) = ctrl
+                .scroll_clip
+                .as_deref()
+                .and_then(content_scroll_id_from_clip)
+            {
+                return Some(scroll_id.to_owned());
+            }
+        }
+        let target_pane = if self.overlays.is_empty() {
+            self.active_pane
+        } else {
+            PaneId::Overlay
+        };
+        self.active_content_scrolls
+            .iter()
+            .find(|(_, pane)| *pane == target_pane)
+            .map(|(id, _)| id.clone())
+    }
+
+    fn track_focus_after_content_scroll(
+        &mut self,
+        clip_id: &str,
+        old_off_px: f32,
+        new_off_px: f32,
+        prefer_top: bool,
+    ) {
+        let clip_key = content_clip_id(clip_id);
+        let Some(ctrl) = self.focused_control() else {
             return;
         };
-        let cur_y = f32::from(handle.offset().y);
-        let max_off = f32::from(handle.max_offset().y).abs();
-        let next_y = (cur_y - delta_px).clamp(-max_off, 0.0);
-        handle.set_offset(point(handle.offset().x, px(next_y)));
+        if ctrl.scroll_clip.as_deref() != Some(clip_key.as_str()) {
+            return;
+        }
+        let Some(clip_rect) = self.bounds_book.get_clip(&clip_key) else {
+            return;
+        };
+        let shift = new_off_px - old_off_px;
+        let is_in_view =
+            |y: f32, h: f32| (y + h) > clip_rect.y + 1.0 && y < clip_rect.bottom() - 1.0;
+        if let Some(cur_rect) = self.bounds_book.get(&self.focused_id) {
+            let proj_y = cur_rect.y - shift;
+            if is_in_view(proj_y, cur_rect.h) {
+                return;
+            }
+        }
+        let mut best: Option<(f32, String)> = None;
+        for c in &self.controls {
+            if c.scroll_clip.as_deref() != Some(clip_key.as_str()) {
+                continue;
+            }
+            let Some(r) = self.bounds_book.get(c.id.as_str()) else {
+                continue;
+            };
+            let proj_y = r.y - shift;
+            if !is_in_view(proj_y, r.h) {
+                continue;
+            }
+            let score = if prefer_top {
+                (proj_y - clip_rect.y).abs()
+            } else {
+                (clip_rect.bottom() - (proj_y + r.h)).abs()
+            };
+            if best.as_ref().is_none_or(|(b, _)| score < *b) {
+                best = Some((score, c.id.as_str().to_owned()));
+            }
+        }
+        if let Some((_, next_id)) = best {
+            self.set_focus_id_no_reveal(next_id);
+        }
+    }
+
+    pub fn scroll_content_by(&mut self, scroll_id: &str, delta_px: f32, cx: &mut Context<Self>) {
+        let Some(handle) = self.content_scrolls.get(scroll_id) else {
+            return;
+        };
+        let (old_off_px, max_off) = Self::content_offsets(handle);
+        let new_off_px = (old_off_px + delta_px).clamp(0.0, max_off);
+        handle.set_offset(point(handle.offset().x, px(-new_off_px)));
+        self.track_focus_after_content_scroll(
+            scroll_id,
+            old_off_px,
+            new_off_px,
+            new_off_px >= old_off_px,
+        );
         cx.notify();
+    }
+
+    fn scroll_content_to(
+        &mut self,
+        scroll_id: &str,
+        target_offset_px: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self.content_scrolls.get(scroll_id) else {
+            return;
+        };
+        let (old_off_px, max_off) = Self::content_offsets(handle);
+        let clamped_off_px = target_offset_px.clamp(0.0, max_off);
+        handle.set_offset(point(handle.offset().x, px(-clamped_off_px)));
+        self.track_focus_after_content_scroll(
+            scroll_id,
+            old_off_px,
+            clamped_off_px,
+            clamped_off_px <= SCROLL_EDGE_EPS_PX,
+        );
+        cx.notify();
+    }
+
+    fn page_scroll_or_move(
+        &mut self,
+        scrollable_scroll_id: Option<&str>,
+        fraction: f32,
+        dir: Dir2D,
+        rows: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = scrollable_scroll_id {
+            self.scroll_content_page(id, fraction, cx);
+        } else {
+            self.move_directional(dir, rows, cx);
+        }
+    }
+
+    fn scroll_content_page(&mut self, clip_id: &str, fraction: f32, cx: &mut Context<Self>) {
+        let step = self
+            .bounds_book
+            .get_clip(&content_clip_id(clip_id))
+            .map(|r| (r.h * fraction.abs()).max(80.0))
+            .unwrap_or(200.0);
+        self.scroll_content_by(clip_id, fraction.signum() * step, cx);
     }
 
     fn scroll_capture_half_page(
@@ -1432,13 +1649,29 @@ impl<A: ModalApp> ModalShell<A> {
         cx: &mut Context<Self>,
     ) {
         if let Some(cid) = clip_id {
-            let half = self
-                .bounds_book
-                .get_clip(&content_clip_id(cid))
-                .map(|r| (r.h * 0.5).max(80.0))
-                .unwrap_or(200.0);
-            self.scroll_content_by(cid, sign * half, cx);
+            self.scroll_content_page(cid, sign * 0.5, cx);
         }
+    }
+
+    fn scroll_region_or_move(&mut self, dir: Dir2D, count: usize, cx: &mut Context<Self>) {
+        if !dir.is_horizontal()
+            && let Some(TargetKind::ScrollRegion { scroll_id }) =
+                self.focused_control().map(|c| c.kind.clone())
+            && let Some(handle) = self.content_scrolls.get(&scroll_id)
+        {
+            let (off_px, max_off) = Self::content_offsets(handle);
+            let can_scroll = match dir {
+                Dir2D::Down => off_px + SCROLL_EDGE_EPS_PX < max_off,
+                Dir2D::Up => off_px > SCROLL_EDGE_EPS_PX,
+                _ => false,
+            };
+            if can_scroll {
+                let sign = if dir == Dir2D::Down { 1.0 } else { -1.0 };
+                self.scroll_content_by(&scroll_id, sign * 48.0 * (count.max(1) as f32), cx);
+                return;
+            }
+        }
+        self.move_directional(dir, count, cx);
     }
 
     fn try_enter_vim_field_by_id(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
@@ -1846,6 +2079,7 @@ impl<A: ModalApp> ModalShell<A> {
                 self.status_msg = theme_status(cx);
             }
             "noh" | "clear" => self.run_shell_command("search-clear", cx),
+            "capture" => self.run_shell_command("capture-resume", cx),
             "help" | "?" => self.open_help_overlay(cx),
             other => {
                 if let Some(sc) = self.screens.iter().find(|s| s.slug == other) {
@@ -1891,6 +2125,12 @@ impl<A: ModalApp> ModalShell<A> {
             .find(|b| b.leader.as_deref() == Some(joined.as_str()))
         {
             let id = exact.id.clone();
+            if ShellCmd::from_id(&id).is_some_and(|c| c.is_ux_toggle() && !self.show_ux_toggles) {
+                self.mode = self.rest_mode();
+                self.status_msg = format!("SPC {joined} is undefined");
+                cx.notify();
+                return;
+            }
             self.mode = self.rest_mode();
             self.run_shell_command(&id, cx);
             return;
@@ -2228,14 +2468,9 @@ impl<A: ModalApp> ModalShell<A> {
         if matches!(self.mode, ModalMode::Capture) {
             if let Some(spec) = self.app.capture(self.screen) {
                 if raw == "escape" {
-                    let screen_num = self
-                        .screens
-                        .iter()
-                        .position(|s| s.id == self.screen)
-                        .map_or(1, |i| i + 1);
                     self.capture_suspended = true;
                     self.mode = ModalMode::quiescent();
-                    self.status_msg = format!("Capture suspended (SPC {screen_num} to re-arm)");
+                    self.status_msg = "Normal mode (SPC c to resume capture)".into();
                     cx.notify();
                     return;
                 }
@@ -2437,7 +2672,20 @@ impl<A: ModalApp> ModalShell<A> {
                     self.mode = self.rest_mode();
                     match ch {
                         Some('g') => {
-                            if let Some(tid) = self.active_table_id()
+                            let on_table = self
+                                .focused_control()
+                                .is_some_and(|c| c.table_row_key.is_some());
+                            if on_table
+                                && let Some(tid) = self.active_table_id()
+                                && let Some(first) = self
+                                    .controls
+                                    .iter()
+                                    .find(|c| c.table_id == Some(tid) && c.table_row_key.is_some())
+                            {
+                                self.set_focus_id(first.id.as_str().to_owned(), cx);
+                            } else if let Some(id) = self.active_scroll_id() {
+                                self.scroll_content_to(&id, 0.0, cx);
+                            } else if let Some(tid) = self.active_table_id()
                                 && let Some(first) = self
                                     .controls
                                     .iter()
@@ -2525,13 +2773,26 @@ impl<A: ModalApp> ModalShell<A> {
 
         // Top-level UiNormal bindings
         if ks.modifiers.control {
+            let on_table = self
+                .focused_control()
+                .is_some_and(|c| c.table_row_key.is_some());
+            let scrollable_id = (!on_table)
+                .then(|| self.active_scroll_id())
+                .flatten()
+                .filter(|id| {
+                    self.content_scrolls
+                        .get(id)
+                        .is_some_and(|h| Self::content_offsets(h).1 > SCROLL_EDGE_EPS_PX)
+                });
             match raw {
                 "h" => self.move_pane(Some(Dir2D::Left), cx),
                 "j" => self.move_pane(Some(Dir2D::Down), cx),
                 "k" => self.move_pane(Some(Dir2D::Up), cx),
                 "l" => self.move_pane(Some(Dir2D::Right), cx),
-                "d" => self.move_directional(Dir2D::Down, 6, cx),
-                "u" => self.move_directional(Dir2D::Up, 6, cx),
+                "d" => self.page_scroll_or_move(scrollable_id.as_deref(), 0.5, Dir2D::Down, 6, cx),
+                "u" => self.page_scroll_or_move(scrollable_id.as_deref(), -0.5, Dir2D::Up, 6, cx),
+                "f" => self.page_scroll_or_move(scrollable_id.as_deref(), 0.9, Dir2D::Down, 12, cx),
+                "b" => self.page_scroll_or_move(scrollable_id.as_deref(), -0.9, Dir2D::Up, 12, cx),
                 "p" => self.open_command_palette(cx),
                 _ => {}
             }
@@ -2603,7 +2864,20 @@ impl<A: ModalApp> ModalShell<A> {
                 };
             }
             (_, Some('G')) => {
-                if let Some(tid) = self.active_table_id()
+                let on_table = self
+                    .focused_control()
+                    .is_some_and(|c| c.table_row_key.is_some());
+                if on_table
+                    && let Some(tid) = self.active_table_id()
+                    && let Some(last) = self
+                        .controls
+                        .iter()
+                        .rfind(|c| c.table_id == Some(tid) && c.table_row_key.is_some())
+                {
+                    self.set_focus_id(last.id.as_str().to_owned(), cx);
+                } else if let Some(id) = self.active_scroll_id() {
+                    self.scroll_content_to(&id, f32::MAX, cx);
+                } else if let Some(tid) = self.active_table_id()
                     && let Some(last) = self
                         .controls
                         .iter()
@@ -2631,11 +2905,11 @@ impl<A: ModalApp> ModalShell<A> {
             }
             ("down", _) | (_, Some('j')) => {
                 self.mode = self.rest_mode();
-                self.move_directional(Dir2D::Down, count.unwrap_or(1), cx);
+                self.scroll_region_or_move(Dir2D::Down, count.unwrap_or(1), cx);
             }
             ("up", _) | (_, Some('k')) => {
                 self.mode = self.rest_mode();
-                self.move_directional(Dir2D::Up, count.unwrap_or(1), cx);
+                self.scroll_region_or_move(Dir2D::Up, count.unwrap_or(1), cx);
             }
             ("right", _) | (_, Some('l')) => {
                 self.mode = self.rest_mode();
@@ -2646,6 +2920,8 @@ impl<A: ModalApp> ModalShell<A> {
                     && let Some((_, down_msg)) = ctrl.on_row_move
                 {
                     self.dispatch_app_msg(down_msg, cx);
+                } else if let Some(id) = self.active_scroll_id() {
+                    self.scroll_content_by(&id, 64.0, cx);
                 }
             }
             (_, Some('K')) => {
@@ -2656,7 +2932,11 @@ impl<A: ModalApp> ModalShell<A> {
                         && let Some(act) = ctrl.on_activate
                     {
                         self.dispatch_app_msg(act, cx);
+                    } else if let Some(id) = self.active_scroll_id() {
+                        self.scroll_content_by(&id, -64.0, cx);
                     }
+                } else if let Some(id) = self.active_scroll_id() {
+                    self.scroll_content_by(&id, -64.0, cx);
                 }
             }
             (_, Some('u')) => {
@@ -2805,15 +3085,50 @@ impl<A: ModalApp> ModalShell<A> {
                 ));
             }
             if !self.focused_id.is_empty()
-                && self
-                    .focused_control()
-                    .is_some_and(|c| c.scroll_clip.is_some())
+                && let Some(ctrl) = self.focused_control()
+                && let Some(clip_id) = ctrl.scroll_clip.as_deref()
                 && !self.bounds_book.is_visible(&self.focused_id)
             {
-                errs.push(format!(
-                    "[FOCUS-CLIPPED] focused target `{}` is clipped outside its scroll viewport",
-                    self.focused_id
-                ));
+                let any_visible_in_clip = ctrl.table_id.is_some()
+                    || self.controls.iter().any(|c| {
+                        c.scroll_clip.as_deref() == Some(clip_id)
+                            && self.bounds_book.is_visible(c.id.as_str())
+                    });
+                if any_visible_in_clip {
+                    errs.push(format!(
+                        "[FOCUS-CLIPPED] focused target `{}` is clipped outside its scroll viewport",
+                        self.focused_id
+                    ));
+                }
+            }
+            let overlay_active = !self.overlays.is_empty();
+            for (clip_id, pane) in &self.active_content_scrolls {
+                let pane = *pane;
+                if overlay_active != (pane == PaneId::Overlay) {
+                    continue;
+                }
+                let container = self
+                    .bounds_book
+                    .get(pane.region_target_id())
+                    .unwrap_or_else(|| self.bounds_book.viewport());
+                if container.h <= 0.0 {
+                    continue;
+                }
+                match self.bounds_book.get_clip(&content_clip_id(clip_id)) {
+                    None => errs.push(format!(
+                        "[SCROLL-UNBOUNDED] content scroll clip `{clip_id}` has no rendered bounds — mount the returned SableElement inside SableElement::padded_fill and SableElement::fill_stack"
+                    )),
+                    Some(clip)
+                        if clip.h > container.h + 2.0
+                            || clip.bottom() > container.bottom() + 2.0 =>
+                    {
+                        errs.push(format!(
+                            "[SCROLL-UNBOUNDED] content scroll clip `{clip_id}` overflows its pane ({:.0}px > {:.0}px) — wrap pane ancestors in SableElement::padded_fill and SableElement::fill_stack",
+                            clip.h, container.h
+                        ));
+                    }
+                    Some(_) => {}
+                }
             }
         }
         // 5. Zero FrameErrors
@@ -2857,13 +3172,14 @@ impl<A: ModalApp> ModalShell<A> {
 
     fn compute_content_scroll_status(&self) -> BTreeMap<String, ContentScrollInfo> {
         let mut out = BTreeMap::new();
-        for id in &self.active_content_scrolls {
+        for (id, _) in &self.active_content_scrolls {
             if let Some(sh) = self.content_scrolls.get(id) {
+                let (offset_px, max_offset_px) = Self::content_offsets(sh);
                 out.insert(
                     id.clone(),
                     ContentScrollInfo {
-                        offset_px: (-f32::from(sh.offset().y)).max(0.0),
-                        max_offset_px: f32::from(sh.max_offset().y).abs(),
+                        offset_px,
+                        max_offset_px,
                     },
                 );
             }
@@ -3066,9 +3382,9 @@ impl<A: ModalApp> ModalShell<A> {
             );
         }
         let scroll_hint = if spec.scroll_target_id().is_some() {
-            "J/K · C-d/u scroll · Esc suspend"
+            "J/K · C-d/u scroll · Esc normal"
         } else {
-            "Esc suspend"
+            "Esc normal"
         };
         div()
             .w_full()
@@ -3130,7 +3446,7 @@ impl<A: ModalApp> ModalShell<A> {
         view: &Entity<Self>,
         overlay_vim_fields: &mut Vec<(String, String, bool)>,
         overlay_tables: &mut Vec<&'static str>,
-        overlay_content_scrolls: &mut Vec<String>,
+        overlay_content_scrolls: &mut Vec<(String, PaneId)>,
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3986,6 +4302,7 @@ impl<A: ModalApp> ModalShell<A> {
                 } else if active_tab == "edit" {
                     ShellCmd::ALL
                         .iter()
+                        .filter(|c| self.show_ux_toggles || !c.is_ux_toggle())
                         .map(|c| (format!("SPC {}", c.leader()), c.label().to_owned()))
                         .collect()
                 } else {
@@ -4025,6 +4342,14 @@ impl<A: ModalApp> ModalShell<A> {
                         (
                             "SPC 1..3 / SPC w r".into(),
                             "Switch screens / H & V split resize mode".into(),
+                        ),
+                        (
+                            "C-d/u · C-f/b · J/K · gg/G".into(),
+                            "Scroll active pane content (j/k on focused scroll region)".into(),
+                        ),
+                        (
+                            "Esc / SPC c (:capture)".into(),
+                            "Suspend capture to Normal mode / resume capture mode".into(),
                         ),
                         (
                             "SPC SPC / , / ?".into(),
@@ -4209,13 +4534,13 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let v_pal = view.clone();
         let v_thm = view.clone();
         let v_hlp = view.clone();
-        let ux_f1 = format!("F1 Field: {}", self.ux.field_coupling.short());
-        let ux_f2 = format!("F2 Nav: {}", self.ux.nav_topology.short());
-        let ux_f3 = format!("F3 Hints: {}", self.ux.hint_semantics.short());
         let colors_tb = cx.theme().colors.clone();
-        toolbar = toolbar
-            .child(div().flex_1())
-            .child(
+        toolbar = toolbar.child(div().flex_1());
+        if self.show_ux_toggles {
+            let ux_f1 = format!("F1 Field: {}", self.ux.field_coupling.short());
+            let ux_f2 = format!("F2 Nav: {}", self.ux.nav_topology.short());
+            let ux_f3 = format!("F3 Hints: {}", self.ux.hint_semantics.short());
+            toolbar = toolbar.child(
                 div()
                     .flex()
                     .flex_row()
@@ -4227,7 +4552,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
                     .child(ux_f1)
                     .child(ux_f2)
                     .child(ux_f3),
-            )
+            );
+        }
+        toolbar = toolbar
             .child(probe_target(
                 &self.bounds_book,
                 "nav:btn:palette",
@@ -4292,7 +4619,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         // Render app panes via disjointly borrowed UiFrame (never holds &mut self.app!)
         let mut requested_vim_fields: Vec<(String, String, bool)> = Vec::new();
         let mut requested_tables: Vec<&'static str> = Vec::new();
-        let mut requested_content_scrolls: Vec<String> = Vec::new();
+        let mut requested_content_scrolls: Vec<(String, PaneId)> = Vec::new();
         let mut new_table_order: HashMap<&'static str, Vec<(String, YankPayload)>> = HashMap::new();
         let mut new_table_yank_hooks: HashMap<&'static str, YankSelectionHook> = HashMap::new();
         let mut base_controls: Vec<RegisteredControl<A::Msg>> = toolbar_controls;
@@ -4344,21 +4671,28 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 env,
             );
             let sb = if show_sb {
-                self.app.view_pane(screen, PaneId::Sidebar, &mut ui)
+                ui.in_pane_opt(PaneId::Sidebar, |ui| {
+                    self.app.view_pane(screen, PaneId::Sidebar, ui)
+                })
             } else {
                 None
             };
-            let main = self
-                .app
-                .view_pane(screen, PaneId::Main, &mut ui)
-                .unwrap_or_else(|| self.app.view(screen, &mut ui));
+            let main = ui.in_pane(PaneId::Main, |ui| {
+                self.app
+                    .view_pane(screen, PaneId::Main, ui)
+                    .unwrap_or_else(|| self.app.view(screen, ui))
+            });
             let bot = if show_bottom {
-                self.app.view_pane(screen, PaneId::Bottom, &mut ui)
+                ui.in_pane_opt(PaneId::Bottom, |ui| {
+                    self.app.view_pane(screen, PaneId::Bottom, ui)
+                })
             } else {
                 None
             };
             let aside = if show_aside {
-                self.app.view_pane(screen, PaneId::Inspector, &mut ui)
+                ui.in_pane_opt(PaneId::Inspector, |ui| {
+                    self.app.view_pane(screen, PaneId::Inspector, ui)
+                })
             } else {
                 None
             };
@@ -4428,12 +4762,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
             center_col = center_col
                 .child(self.render_split_divider(SplitAxis::Vertical, SplitSlot::Bottom, cx))
                 .child(
-                    div()
+                    pane_slot(pane_sunken)
                         .w_full()
                         .h(px(self.splits.size(SplitSlot::Bottom)))
-                        .flex_shrink_0()
-                        .bg(pane_sunken)
-                        .overflow_hidden()
                         .child(b_el.into_any()),
                 );
         }
@@ -4447,12 +4778,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
         if let Some(s_el) = sb_el {
             row = row
                 .child(
-                    div()
+                    pane_slot(pane_sunken)
                         .w(px(self.splits.size(SplitSlot::Sidebar)))
                         .h_full()
-                        .flex_shrink_0()
-                        .bg(pane_sunken)
-                        .overflow_hidden()
                         .child(s_el.into_any()),
                 )
                 .child(self.render_split_divider(SplitAxis::Horizontal, SplitSlot::Sidebar, cx));
@@ -4462,12 +4790,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
             row = row
                 .child(self.render_split_divider(SplitAxis::Horizontal, SplitSlot::Aside, cx))
                 .child(
-                    div()
+                    pane_slot(pane_sunken)
                         .w(px(self.splits.size(SplitSlot::Aside)))
                         .h_full()
-                        .flex_shrink_0()
-                        .bg(pane_sunken)
-                        .overflow_hidden()
                         .child(a_el.into_any()),
                 );
         }
@@ -4477,10 +4802,11 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let mut overlay_els: Vec<AnyElement> = Vec::new();
         let mut overlay_vim_fields: Vec<(String, String, bool)> = Vec::new();
         let mut overlay_tables: Vec<&'static str> = Vec::new();
-        let mut overlay_content_scrolls: Vec<String> = Vec::new();
+        let mut overlay_content_scrolls: Vec<(String, PaneId)> = Vec::new();
         for (idx, ov) in overlays_snap.iter().enumerate() {
             if idx + 1 == overlays_snap.len() {
                 self.controls.clear();
+                overlay_content_scrolls.clear();
             }
             overlay_els.push(self.render_overlay(
                 ov,
@@ -4517,7 +4843,16 @@ impl<A: ModalApp> Render for ModalShell<A> {
             self.table_scrolls.entry(tid).or_default();
             self.table_selections.entry(tid).or_default();
         }
-        requested_content_scrolls.extend(overlay_content_scrolls);
+        for (id, pane) in overlay_content_scrolls {
+            if let Some((_, existing_pane)) = requested_content_scrolls
+                .iter_mut()
+                .find(|(existing, _)| existing == &id)
+            {
+                *existing_pane = pane;
+            } else {
+                requested_content_scrolls.push((id, pane));
+            }
+        }
         self.active_content_scrolls = requested_content_scrolls;
 
         if let Some(pending_id) = self.pending_vim_field.take()
@@ -4573,10 +4908,15 @@ impl<A: ModalApp> Render for ModalShell<A> {
         } else {
             self.mode.badge_text().to_owned()
         };
+        let capture_cue = if self.capture_suspended && self.has_capture() {
+            "SPC c capture · "
+        } else {
+            ""
+        };
         let statusbar = SableStatusbar::new(
             mode_badge,
             self.status_msg.clone(),
-            format!("{reg_preview} · {}", self.active_pane.label()),
+            format!("{capture_cue}{reg_preview} · {}", self.active_pane.label()),
         );
 
         let mut shell = SableAppShell::new()
@@ -4762,7 +5102,23 @@ impl<A: ModalApp> Render for ModalShell<A> {
         {
             match chord {
                 PendingUiChord::Leader(prefix) => {
-                    let entries = which_key_for_leader(prefix);
+                    let hidden_leaders: Vec<&'static str> = ShellCmd::ALL
+                        .iter()
+                        .copied()
+                        .filter(|c| !self.is_shell_cmd_visible(*c))
+                        .map(ShellCmd::leader)
+                        .collect();
+                    let entries: Vec<WhichKeyEntry> = which_key_for_leader(prefix)
+                        .into_iter()
+                        .filter(|e| {
+                            let full = if prefix.is_empty() {
+                                e.key.clone()
+                            } else {
+                                format!("{} {}", prefix.join(" "), e.key)
+                            };
+                            !hidden_leaders.iter().any(|h| *h == full)
+                        })
+                        .collect();
                     let lbl = if prefix.is_empty() {
                         "SPC".into()
                     } else {
@@ -5063,6 +5419,7 @@ pub struct BootOptions {
     /// The theme shown at launch, selected after `theme_mode` applies.
     pub theme: Option<String>,
     pub no_focus: bool,
+    pub show_ux_toggles: bool,
     pub control_sock: Option<PathBuf>,
     pub initial_screen_slug: Option<String>,
     pub width_px: f32,
@@ -5099,6 +5456,7 @@ impl BootOptions {
             )
             .collect();
         let no_focus = args.iter().any(|a| a == "--no-focus");
+        let show_ux_toggles = args.iter().any(|a| a == "--ux-toggles");
         let control_sock = args
             .iter()
             .find_map(|a| a.strip_prefix("--control-sock="))
@@ -5114,6 +5472,7 @@ impl BootOptions {
             theme_mode,
             theme,
             no_focus,
+            show_ux_toggles,
             control_sock,
             initial_screen_slug,
             width_px: 1240.0,
@@ -5188,10 +5547,12 @@ pub fn run_app<A: ModalApp + Default + 'static>(opts: BootOptions) {
             };
             let sock = opts.control_sock.clone();
             let slug = opts.initial_screen_slug.clone();
+            let show_ux_toggles = opts.show_ux_toggles;
 
             cx.open_window(win_opts, move |window, cx| {
                 let view = cx.new(|cx| {
                     let mut shell = ModalShell::new(A::default(), Some(window), cx);
+                    shell.set_show_ux_toggles(show_ux_toggles);
                     if let Some(ref wanted) = slug
                         && let Some(spec) = shell
                             .app

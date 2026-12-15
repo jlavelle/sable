@@ -1063,6 +1063,7 @@ pub enum ShellCmd {
     UxField,
     UxNav,
     UxHint,
+    ResumeCapture,
     HelpKeys,
 }
 
@@ -1092,6 +1093,7 @@ impl ShellCmd {
         Self::UxField,
         Self::UxNav,
         Self::UxHint,
+        Self::ResumeCapture,
         Self::HelpKeys,
     ];
 
@@ -1121,12 +1123,17 @@ impl ShellCmd {
             Self::UxField => "ux-field",
             Self::UxNav => "ux-nav",
             Self::UxHint => "ux-hint",
+            Self::ResumeCapture => "capture-resume",
             Self::HelpKeys => "help-keys",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|c| c.id() == id)
+    }
+
+    pub const fn is_ux_toggle(self) -> bool {
+        matches!(self, Self::UxField | Self::UxNav | Self::UxHint)
     }
 
     pub const fn leader(self) -> &'static str {
@@ -1155,6 +1162,7 @@ impl ShellCmd {
             Self::UxField => "t 1",
             Self::UxNav => "t 2",
             Self::UxHint => "t 3",
+            Self::ResumeCapture => "c",
             Self::HelpKeys => "h k",
         }
     }
@@ -1185,6 +1193,7 @@ impl ShellCmd {
             Self::UxField => "Cycle Axis 1: Field-Mode",
             Self::UxNav => "Cycle Axis 2: 2D Navigation",
             Self::UxHint => "Cycle Axis 3: Hint f/F/;",
+            Self::ResumeCapture => "Resume capture mode",
             Self::HelpKeys => "Open keybinding help (?)",
         }
     }
@@ -1195,7 +1204,7 @@ pub fn universal_leader_groups() -> HashMap<String, String> {
         ("w".into(), "window/split".into()),
         ("v".into(), "screen".into()),
         ("s".into(), "search".into()),
-        ("t".into(), "toggle/ux".into()),
+        ("t".into(), "toggle".into()),
         ("h".into(), "help".into()),
     ])
 }

@@ -617,6 +617,7 @@ pub const UNIVERSAL_EX_COMMANDS: &[(&str, &str)] = &[
     ("bottom", "Toggle bottom horizontal split"),
     ("zoom", "Toggle maximize main pane"),
     ("reset-splits", "Reset all H/V split proportions"),
+    ("capture", "Resume capture mode on the current screen"),
     ("help", "Open keybinding help modal"),
 ];
 

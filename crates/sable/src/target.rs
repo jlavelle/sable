@@ -255,6 +255,9 @@ pub enum TargetKind {
     RegionCard {
         region: String,
     },
+    ScrollRegion {
+        scroll_id: String,
+    },
 }
 
 impl TargetKind {
@@ -271,6 +274,7 @@ impl TargetKind {
             Self::EnvItem { .. } => "J/K reorder · dd delete · RET load · yy yank",
             Self::VimField { .. } => "i/a/A insert · e/RET vim-normal · yy yank · Esc exit",
             Self::RegionCard { .. } => "hjkl move · RET activate · yy yank · f hints",
+            Self::ScrollRegion { .. } => "j/k/C-d/u/C-f/b/gg/G scroll · C-h/j/k/l pane · f hints",
         }
     }
 }
@@ -288,6 +292,14 @@ pub fn probe_only(book: &BoundsBook, id: impl Into<String>, child: impl IntoElem
     .inset_0();
 
     div().relative().child(probe).child(child)
+}
+
+pub fn probe_pane(book: &BoundsBook, id: impl Into<String>, child: impl IntoElement) -> Div {
+    probe_only(book, id, child)
+        .size_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
 }
 
 pub fn probe_clip_only(
@@ -318,6 +330,22 @@ pub fn probe_target(
     child: impl IntoElement,
 ) -> Div {
     probe_target_inner(book, id.into(), None, None, focused, search_hit, cx, child)
+}
+
+pub fn probe_target_fill(
+    book: &BoundsBook,
+    id: impl Into<String>,
+    focused: bool,
+    search_hit: bool,
+    cx: &App,
+    child: impl IntoElement,
+) -> Div {
+    probe_target_inner(book, id.into(), None, None, focused, search_hit, cx, child)
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
 }
 
 pub fn probe_clipped_target(
