@@ -23,7 +23,7 @@ Typed keyboard-first modal GUI framework for GPUI 0.3.0 and `vim-engine-rs`.
 - Keep `#![allow(clippy::disallowed_methods, clippy::disallowed_types)]` at the `sable` crate root only, because the ban list exists to stop applications bypassing `ModalShell`.
 - Separate panes, tiles, code blocks, diffs, inputs, and table rows with tonal surfaces (`bg`, `bg_sunken`, `bg_deep`, `surface`), and reserve 1px borders for focus rings, floating overlays, and one pane split hairline.
 - Register every option in `ui.radio_group`, `ui.segmented`, and `ConfirmOption::Choice` as its own spatial target (`{group}:{key}`).
-- Keep the body of `skills/sable/SKILL.md` at or below 2,560 bytes, because a test enforces it and `cargo test --doc` compiles its example.
+- Keep `skills/sable/SKILL.md` valid against the Agent Skills spec and compiling under `cargo test --doc`, with detailed reference tables in `skills/sable/references/`.
 - Keep docs, comments, tests, fixtures, and commits free of personal paths, email addresses, private project references, and references to plans outside the repository.
 
 Update this file when the layout changes.

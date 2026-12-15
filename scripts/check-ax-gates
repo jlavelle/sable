@@ -20,7 +20,7 @@ echo "PASS: zero disallowed-lint suppressions in crates/sable-demo/"
 echo "==> [4/7] cargo clippy --workspace --all-targets --features sable/testkit -- -D warnings"
 nix develop "$REPO_ROOT" -c cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets --features sable/testkit -- -D warnings
 
-echo "==> [5/7] cargo test --workspace + cargo test --doc (SKILL.md <= 2560B + compiles)"
+echo "==> [5/7] cargo test --workspace + cargo test --doc (SKILL.md compiles)"
 nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --workspace --features sable/testkit
 nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --doc
 

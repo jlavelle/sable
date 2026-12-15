@@ -302,17 +302,3 @@ fn code_block_line_marking_checks_inclusive_absolute_ranges() {
     assert!(!is_line_marked(121, &ranges));
     assert!(!is_line_marked(100, &[]));
 }
-
-#[test]
-fn skill_guide_within_2560_byte_budget() {
-    let guide = include_str!("../../../skills/sable/SKILL.md");
-    let body = guide
-        .strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---\n"))
-        .map_or(guide, |(_, body)| body);
-    assert!(
-        body.len() <= 2560,
-        "SKILL.md body is {} bytes (exceeds its 2560-byte budget)",
-        body.len()
-    );
-}
