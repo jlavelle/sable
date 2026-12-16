@@ -1,5 +1,6 @@
 use gpui::{
-    Entity, Keystroke, Size, TestAppContext, VisualContext as _, VisualTestContext, px, size,
+    ClipboardItem, Entity, Image, ImageFormat, Keystroke, Size, TestAppContext, VisualContext as _,
+    VisualTestContext, px, size,
 };
 
 use sable_core::core::ModalMode;
@@ -106,6 +107,28 @@ impl<A: ModalApp> ShellTestHarness<A> {
     ) -> R {
         let view = self.view.clone();
         self.cx.update(|_, cx| view.update(cx, f))
+    }
+
+    pub fn opened_urls(&mut self) -> Vec<String> {
+        self.read_shell(|s, _| s.opened_urls().to_vec())
+    }
+
+    pub fn set_window_active(&mut self, active: bool) {
+        self.update_shell(|s, _| s.set_window_active(active));
+    }
+
+    pub fn write_clipboard_image(&mut self, mime: &str, bytes: Vec<u8>) {
+        let format = match mime {
+            "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+            "image/webp" => ImageFormat::Webp,
+            "image/gif" => ImageFormat::Gif,
+            "image/svg+xml" => ImageFormat::Svg,
+            "image/bmp" => ImageFormat::Bmp,
+            "image/tiff" => ImageFormat::Tiff,
+            _ => ImageFormat::Png,
+        };
+        let item = ClipboardItem::new_image(&Image::from_bytes(format, bytes));
+        self.cx.update(|_, cx| cx.write_to_clipboard(item));
     }
 }
 

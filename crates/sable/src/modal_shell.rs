@@ -20,10 +20,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
-    WeakEntity, Window, deferred, div, point, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp, ClipboardEntry, ClipboardItem,
+    Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, deferred, div, point, px,
 };
 use sable_core::{
     core::{
@@ -45,11 +45,11 @@ use vim_engine_rs::registers::{SharedRegisterStore, memory_register_store};
 use crate::{
     driver::parse_key_sequence,
     framework::{
-        ButtonStyle, CaptureKey, CaptureObservation, CaptureSpec, ConfirmOption, ConfirmSpec,
-        ContentScrollInfo, ControlId, CustomModalSpec, DrawerSpec, FrameError, ModalApp, OverlayId,
-        OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SableElement, ScreenSpec,
-        ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv, TableScrollInfo,
-        UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id,
+        ButtonStyle, CaptureKey, CaptureObservation, CaptureSpec, ClipboardImage, ConfirmOption,
+        ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerSpec, FrameError,
+        ModalApp, OverlayId, OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SableElement,
+        ScreenSpec, ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv,
+        TableScrollInfo, UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id,
         content_scroll_id_from_clip, format_bounded_digest,
     },
     primitives::{
@@ -170,6 +170,9 @@ pub struct ModalShell<A: ModalApp> {
     capture_suspended: bool,
     last_capture_id: Option<String>,
     show_ux_toggles: bool,
+    window_active: bool,
+    _activation_sub: Option<gpui::Subscription>,
+    opened_urls: Vec<String>,
 }
 
 impl<A: ModalApp> Focusable for ModalShell<A> {
@@ -181,9 +184,16 @@ impl<A: ModalApp> Focusable for ModalShell<A> {
 impl<A: ModalApp> ModalShell<A> {
     pub fn new(app: A, window: Option<&mut Window>, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        if let Some(win) = window {
+        let (window_active, activation_sub) = if let Some(win) = window {
             focus_handle.focus(win, cx);
-        }
+            let active = win.is_window_active();
+            let sub = cx.observe_window_activation(win, |this, win, _cx| {
+                this.window_active = win.is_window_active();
+            });
+            (active, Some(sub))
+        } else {
+            (false, None)
+        };
         let screens = app.screens();
         assert!(
             !screens.is_empty(),
@@ -244,6 +254,9 @@ impl<A: ModalApp> ModalShell<A> {
             capture_suspended: false,
             last_capture_id: None,
             show_ux_toggles: false,
+            window_active,
+            _activation_sub: activation_sub,
+            opened_urls: Vec::new(),
         };
         shell.reconcile_subscriptions(cx);
         shell.sync_capture_state();
@@ -260,6 +273,18 @@ impl<A: ModalApp> ModalShell<A> {
 
     pub fn show_ux_toggles(&self) -> bool {
         self.show_ux_toggles
+    }
+
+    pub fn is_window_active(&self) -> bool {
+        self.window_active
+    }
+
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+    }
+
+    pub fn opened_urls(&self) -> &[String] {
+        &self.opened_urls
     }
 
     fn has_capture(&self) -> bool {
@@ -464,7 +489,11 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     pub fn dispatch_app_msg(&mut self, msg: A::Msg, cx: &mut Context<Self>) {
-        let mut ctx = ShellCtx::with_snapshot(self.selection_snapshot(), self.focused_id.clone());
+        let mut ctx = ShellCtx::with_snapshot(
+            self.selection_snapshot(),
+            self.focused_id.clone(),
+            self.window_active,
+        );
         self.app.update(msg, &mut ctx);
         for effect in ctx.drain_effects() {
             self.apply_effect(effect, cx);
@@ -542,6 +571,24 @@ impl<A: ModalApp> ModalShell<A> {
                 }
             }
             ShellEffect::Yank(payload) => self.yank_payload(&payload, cx),
+            ShellEffect::OpenUrl(url) => {
+                self.opened_urls.push(url.clone());
+                cx.open_url(&url);
+            }
+            ShellEffect::ReadClipboardImage(on_result) => {
+                let image = cx.read_from_clipboard().and_then(|item| {
+                    item.into_entries()
+                        .into_iter()
+                        .find_map(|entry| match entry {
+                            ClipboardEntry::Image(img) => Some(ClipboardImage {
+                                mime: img.format.mime_type().to_owned(),
+                                bytes: img.bytes,
+                            }),
+                            _ => None,
+                        })
+                });
+                self.dispatch_app_msg(on_result(image), cx);
+            }
             ShellEffect::Status(msg) => self.status_msg = msg,
         }
     }
@@ -5527,6 +5574,13 @@ fn theme_status(cx: &App) -> String {
 /// required in the application crate.
 #[cfg(feature = "platform")]
 pub fn run_app<A: ModalApp + Default + 'static>(opts: BootOptions) {
+    run_app_with(A::default(), opts);
+}
+
+/// Launches a pre-constructed `ModalApp` value inside `ModalShell<A>` so applications can pass
+/// CLI-resolved configuration without requiring `Default`.
+#[cfg(feature = "platform")]
+pub fn run_app_with<A: ModalApp + 'static>(app: A, opts: BootOptions) {
     use gpui::{Bounds, QuitMode, TaskExt as _, WindowBounds, WindowOptions, size};
     use gpui_platform::application;
 
@@ -5551,7 +5605,7 @@ pub fn run_app<A: ModalApp + Default + 'static>(opts: BootOptions) {
 
             cx.open_window(win_opts, move |window, cx| {
                 let view = cx.new(|cx| {
-                    let mut shell = ModalShell::new(A::default(), Some(window), cx);
+                    let mut shell = ModalShell::new(app, Some(window), cx);
                     shell.set_show_ux_toggles(show_ux_toggles);
                     if let Some(ref wanted) = slug
                         && let Some(spec) = shell

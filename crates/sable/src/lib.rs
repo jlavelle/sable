@@ -20,7 +20,7 @@ pub mod testkit;
 pub use framework::prelude;
 pub use modal_shell::BootOptions;
 #[cfg(feature = "platform")]
-pub use modal_shell::run_app;
+pub use modal_shell::{run_app, run_app_with};
 
 /// Compile-tests the worked `ModalApp` screen inside `skills/sable/SKILL.md` on `cargo test --doc`.
 #[cfg(doctest)]

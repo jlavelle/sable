@@ -40,7 +40,8 @@ Import `sable::prelude::*` in application crates. Keep `gpui` absent from applic
 
 ## Shell effects (`ShellCtx<Screen, Msg>`) and overlays
 
-- `ctx.switch_screen(screen)`, `ctx.set_bottom_visible(bool)`, `ctx.enter_vim_field(control_id)`, `ctx.yank(payload)`, `ctx.set_status(msg)`, `ctx.clear_selection(table_id)`, `ctx.set_table_filter(table_id, query)`.
+- `ctx.switch_screen(screen)`, `ctx.set_bottom_visible(bool)`, `ctx.enter_vim_field(control_id)`, `ctx.yank(payload)`, `ctx.open_url(url)`, `ctx.read_clipboard_image(on_result)`, `ctx.is_window_active()`, `ctx.set_status(msg)`, `ctx.clear_selection(table_id)`, `ctx.set_table_filter(table_id, query)`.
+- Launch a pre-configured app value without requiring `Default` via `sable::run_app_with(app, opts)`.
 - `ctx.push_overlay(OverlayId::new("..."), spec)`, `ctx.replace_overlay(id, spec)`, `ctx.close_overlay(id)`:
   - `OverlaySpec::Confirm(ConfirmSpec::new(title, body, accept_label, on_confirm, on_dismiss))` (supports `.with_option(ConfirmOption::Toggle | Choice)`)
   - `OverlaySpec::Drawer(DrawerSpec)` (tabbed detail panel with yankable fields and optional primary action)

@@ -3190,6 +3190,13 @@ pub struct ExCommandSpec<Msg> {
     pub on_run: fn(&str) -> Option<Msg>,
 }
 
+/// Raw image bytes read from the system clipboard via `ShellCtx::read_clipboard_image`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardImage {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
 /// Commands emitted by `ModalApp::update` to instruct `ModalShell` (push/close/update overlay, status, yank).
 #[derive(Clone, Debug)]
 pub enum ShellEffect<S, Msg: Clone + 'static> {
@@ -3202,6 +3209,8 @@ pub enum ShellEffect<S, Msg: Clone + 'static> {
     EnterVimField(String),
     SetBottomVisible(bool),
     Yank(YankPayload),
+    OpenUrl(String),
+    ReadClipboardImage(fn(Option<ClipboardImage>) -> Msg),
     Status(String),
 }
 
@@ -3210,6 +3219,7 @@ pub struct ShellCtx<S, Msg: Clone + 'static> {
     effects: Vec<ShellEffect<S, Msg>>,
     selections: HashMap<&'static str, Vec<String>>,
     focused_id: String,
+    window_active: bool,
 }
 
 impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
@@ -3218,22 +3228,30 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
             effects: Vec::new(),
             selections: HashMap::new(),
             focused_id: String::new(),
+            window_active: true,
         }
     }
 
     pub(crate) fn with_snapshot(
         selections: HashMap<&'static str, Vec<String>>,
         focused_id: String,
+        window_active: bool,
     ) -> Self {
         Self {
             effects: Vec::new(),
             selections,
             focused_id,
+            window_active,
         }
     }
 
     pub fn focused_id(&self) -> &str {
         &self.focused_id
+    }
+
+    /// Whether the host window currently holds OS/compositor focus.
+    pub fn is_window_active(&self) -> bool {
+        self.window_active
     }
 
     pub fn selected_keys(&self, table_id: &'static str) -> &[String] {
@@ -3279,6 +3297,17 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
 
     pub fn yank(&mut self, payload: YankPayload) {
         self.effects.push(ShellEffect::Yank(payload));
+    }
+
+    /// Opens an external URL using the platform's native handler.
+    pub fn open_url(&mut self, url: impl Into<String>) {
+        self.effects.push(ShellEffect::OpenUrl(url.into()));
+    }
+
+    /// Reads an image entry from the system clipboard and dispatches `on_result`.
+    pub fn read_clipboard_image(&mut self, on_result: fn(Option<ClipboardImage>) -> Msg) {
+        self.effects
+            .push(ShellEffect::ReadClipboardImage(on_result));
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -3550,13 +3579,14 @@ pub mod prelude {
         core::sable_match,
         framework::{
             ButtonStyle, CaptureBinding, CaptureError, CaptureKey, CaptureObservation, CaptureSpec,
-            Closed, CodeBlockOptions, ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId,
-            CustomModalSpec, DrawerField, DrawerSpec, EditableRowActions, Emitter, ExCommandSpec,
-            FrameError, InlineCellEdit, KeymapError, LocalBinding, LocalKeymap, ModalApp,
-            ModalItem, OverlayId, OverlaySpec, PickerEntry, PickerSpec, SableElement, SableTone,
-            ScreenSpec, ShellCtx, ShellEffect, ShellObservation, Subscription, TableColumn,
-            TableScrollInfo, TableSpec, UiFrame, YankFormat, YankPayload, YankSpec,
-            code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
+            ClipboardImage, Closed, CodeBlockOptions, ConfirmOption, ConfirmSpec,
+            ContentScrollInfo, ControlId, CustomModalSpec, DrawerField, DrawerSpec,
+            EditableRowActions, Emitter, ExCommandSpec, FrameError, InlineCellEdit, KeymapError,
+            LocalBinding, LocalKeymap, ModalApp, ModalItem, OverlayId, OverlaySpec, PickerEntry,
+            PickerSpec, SableElement, SableTone, ScreenSpec, ShellCtx, ShellEffect,
+            ShellObservation, Subscription, TableColumn, TableScrollInfo, TableSpec, UiFrame,
+            YankFormat, YankPayload, YankSpec, code_gutter_digits, code_gutter_width_px,
+            format_bounded_digest, is_line_marked,
         },
         shell::{PaneId, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
     };
