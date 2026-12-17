@@ -3172,6 +3172,8 @@ impl<Msg: Clone> CaptureSpec<Msg> {
 pub struct CaptureObservation {
     pub id: String,
     pub legend: Vec<(String, String)>,
+    /// Mounted, overflowing clip advertised by the Capture bar.
+    pub scroll_target: Option<String>,
 }
 
 #[derive(Clone, Debug)]

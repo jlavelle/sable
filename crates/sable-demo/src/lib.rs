@@ -1255,18 +1255,18 @@ impl ModalApp for DemoApp {
                 let actions = SableElement::row(vec![
                     ui.styled_action_button(
                         "review:approve",
-                        "Approve (a)",
+                        "Approve",
                         ButtonStyle::Primary,
                         None,
                         DemoMsg::ReviewRate("approve"),
                     ),
                     ui.action_button(
                         "review:changes",
-                        "Request changes (r)",
+                        "Request changes",
                         None,
                         DemoMsg::ReviewRate("changes"),
                     ),
-                    ui.action_button("review:skip", "Skip (s)", None, DemoMsg::ReviewRate("skip")),
+                    ui.action_button("review:skip", "Skip", None, DemoMsg::ReviewRate("skip")),
                 ]);
                 let scroll_body = ui.scroll_content(
                     "review-code",
@@ -1287,7 +1287,7 @@ impl ModalApp for DemoApp {
                     ]),
                 );
                 SableElement::padded_fill(SableElement::fill_stack(vec![
-                    ui.section_header(hdr, "CAPTURE: a/r/s rate · n note · J/K C-d/u scroll"),
+                    ui.section_header(hdr, ""),
                     actions,
                     scroll_body,
                 ]))
@@ -1587,7 +1587,7 @@ impl ModalApp for DemoApp {
             }
             (AppScreen::Review, PaneId::Bottom) => {
                 Some(SableElement::padded(SableElement::stack(vec![
-                    ui.section_header("REVIEW NOTE", "RET commit · Esc exit back to capture"),
+                    ui.section_header("REVIEW NOTE", "RET commit"),
                     ui.vim_field(
                         "review:note",
                         "Review note",

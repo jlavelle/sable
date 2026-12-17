@@ -168,6 +168,7 @@ pub struct ModalShell<A: ModalApp> {
     search_origin_focus: Option<FocusSnapshot>,
     subscriptions: HashMap<String, ActiveSubscription>,
     capture_suspended: bool,
+    capture_scroll_target: Option<String>,
     last_capture_id: Option<String>,
     show_ux_toggles: bool,
     window_active: bool,
@@ -245,13 +246,12 @@ impl<A: ModalApp> ModalShell<A> {
             vim_fields: HashMap::new(),
             pending_vim_field: None,
             cell_editor,
-            status_msg:
-                "sable ready · h/j/k/l · f hints · V+RET select · SPC w r resize · SPC SPC palette"
-                    .into(),
+            status_msg: String::new(),
             last_search: String::new(),
             search_origin_focus: None,
             subscriptions: HashMap::new(),
             capture_suspended: false,
+            capture_scroll_target: None,
             last_capture_id: None,
             show_ux_toggles: false,
             window_active,
@@ -981,7 +981,7 @@ impl<A: ModalApp> ModalShell<A> {
                 if self.has_capture() {
                     self.capture_suspended = false;
                     self.mode = self.rest_mode();
-                    self.status_msg = "Capture mode active (Esc for normal)".into();
+                    self.status_msg.clear();
                 } else {
                     self.status_msg = "This screen has no capture mode".into();
                 }
@@ -1689,15 +1689,24 @@ impl<A: ModalApp> ModalShell<A> {
         self.scroll_content_by(clip_id, fraction.signum() * step, cx);
     }
 
-    fn scroll_capture_half_page(
-        &mut self,
-        clip_id: Option<&str>,
-        sign: f32,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(cid) = clip_id {
-            self.scroll_content_page(cid, sign * 0.5, cx);
+    fn capture_scroll_clip(&self, id: &str, window: &Window, cx: &mut App) -> Option<String> {
+        // Handles outlive their panes. Only a clip in the current frame can be a target.
+        if !self.active_content_scrolls.iter().any(|(key, _)| key == id) {
+            return None;
         }
+        let handle = self.content_scrolls.get(id)?.clone();
+        let overflows = |h: &ScrollHandle| {
+            h.bounds().size.height > px(0.0) && Self::content_offsets(h).1 > SCROLL_EDGE_EPS_PX
+        };
+        let shown = overflows(&handle);
+        // GPUI measures overflow during layout, after render builds the bar.
+        // Redraw only when the measurement changes the advertised capability.
+        window.defer(cx, move |window, _| {
+            if shown != overflows(&handle) {
+                window.refresh();
+            }
+        });
+        shown.then(|| id.to_owned())
     }
 
     fn scroll_region_or_move(&mut self, dir: Dir2D, count: usize, cx: &mut Context<Self>) {
@@ -2517,30 +2526,21 @@ impl<A: ModalApp> ModalShell<A> {
                 if raw == "escape" {
                     self.capture_suspended = true;
                     self.mode = ModalMode::quiescent();
-                    self.status_msg = "Normal mode (SPC c to resume capture)".into();
+                    self.status_msg.clear();
                     cx.notify();
                     return;
                 }
-                if raw == "d" && ks.modifiers.control {
-                    self.scroll_capture_half_page(spec.scroll_target_id(), 1.0, cx);
-                    return;
-                }
-                if raw == "u" && ks.modifiers.control {
-                    self.scroll_capture_half_page(spec.scroll_target_id(), -1.0, cx);
-                    return;
-                }
                 let ch = Self::printable_char(ks);
-                if ch == Some('J') {
-                    if let Some(cid) = spec.scroll_target_id() {
-                        self.scroll_content_by(cid, 64.0, cx);
+                if let Some(id) = spec.scroll_target_id()
+                    && self.capture_scroll_target.as_deref() == Some(id)
+                {
+                    match (raw, ks.modifiers.control, ch) {
+                        ("d", true, _) => return self.scroll_content_page(id, 0.5, cx),
+                        ("u", true, _) => return self.scroll_content_page(id, -0.5, cx),
+                        (_, _, Some('J')) => return self.scroll_content_by(id, 64.0, cx),
+                        (_, _, Some('K')) => return self.scroll_content_by(id, -64.0, cx),
+                        _ => {}
                     }
-                    return;
-                }
-                if ch == Some('K') {
-                    if let Some(cid) = spec.scroll_target_id() {
-                        self.scroll_content_by(cid, -64.0, cx);
-                    }
-                    return;
                 }
                 let cap_key = match (raw, ch) {
                     ("enter" | "return", _) => Some(CaptureKey::Enter),
@@ -3391,15 +3391,28 @@ impl<A: ModalApp> ModalShell<A> {
                     .map(|spec| CaptureObservation {
                         id: spec.id().to_owned(),
                         legend: spec.legend(),
+                        scroll_target: self.capture_scroll_target.clone(),
                     })
             } else {
                 None
             },
             capture_suspended: self.capture_suspended,
-            status_msg: self.status_msg.clone(),
+            status_msg: self.displayed_status().to_owned(),
             invariants_ok,
             invariant_errors,
             app: self.app.observe(),
+        }
+    }
+
+    fn normal_hints_available(&self) -> bool {
+        self.overlays.is_empty() && self.mode.is_quiescent()
+    }
+
+    fn displayed_status(&self) -> &str {
+        if self.status_msg.is_empty() && self.normal_hints_available() {
+            "sable ready · h/j/k/l · f hints · V+RET select · SPC w r resize · SPC SPC palette"
+        } else {
+            &self.status_msg
         }
     }
 
@@ -3428,7 +3441,7 @@ impl<A: ModalApp> ModalShell<A> {
                     ),
             );
         }
-        let scroll_hint = if spec.scroll_target_id().is_some() {
+        let scroll_hint = if self.capture_scroll_target.is_some() {
             "J/K · C-d/u scroll · Esc normal"
         } else {
             "Esc normal"
@@ -4955,14 +4968,15 @@ impl<A: ModalApp> Render for ModalShell<A> {
         } else {
             self.mode.badge_text().to_owned()
         };
-        let capture_cue = if self.capture_suspended && self.has_capture() {
-            "SPC c capture · "
-        } else {
-            ""
-        };
+        let capture_cue =
+            if self.normal_hints_available() && self.capture_suspended && self.has_capture() {
+                "SPC c capture · "
+            } else {
+                ""
+            };
         let statusbar = SableStatusbar::new(
             mode_badge,
-            self.status_msg.clone(),
+            self.displayed_status().to_owned(),
             format!("{capture_cue}{reg_preview} · {}", self.active_pane.label()),
         );
 
@@ -4973,7 +4987,12 @@ impl<A: ModalApp> Render for ModalShell<A> {
         if matches!(self.mode, ModalMode::Capture)
             && let Some(spec) = self.app.capture(self.screen)
         {
+            self.capture_scroll_target = spec
+                .scroll_target_id()
+                .and_then(|id| self.capture_scroll_clip(id, window, cx));
             shell = shell.capture_bar(self.render_capture_bar(&spec, cx));
+        } else {
+            self.capture_scroll_target = None;
         }
         let v_key = view.clone();
         let root_fg = cx.theme().colors.fg;

@@ -1227,6 +1227,7 @@ fn capture_mode_dispatches_scrolls_suspends_rearms_and_passes_app_laws() {
     assert!(!boot.capture_suspended);
     let cap = boot.capture.expect("capture observation present");
     assert_eq!(cap.id, "cap:1");
+    assert_eq!(cap.scroll_target.as_deref(), Some("cap-body"));
     assert_eq!(cap.legend[0], ("1".into(), "One".into()));
 
     // Bound keys dispatch; unbound keys (?, j, space) are dropped without opening overlays.
@@ -1622,4 +1623,96 @@ fn scroll_area_with_controls_navigates_offscreen_and_tracks_focus_on_scroll() {
         after.focused_id
     );
     h.assert_invariants("after-mixed-ctrl-d");
+}
+
+#[test]
+fn capture_scroll_hint_and_keys_follow_live_overflow() {
+    #[derive(Clone, Copy)]
+    enum Body {
+        Short,
+        Tall,
+        OtherClip,
+    }
+    struct Review(Body);
+    impl ModalApp for Review {
+        type Screen = SingleScreen;
+        type Msg = Body;
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<Body> {
+            LocalKeymap::new()
+        }
+        fn capture(&self, _: SingleScreen) -> Option<CaptureSpec<Body>> {
+            let mut spec = CaptureSpec::new("review");
+            spec.scroll_target("body");
+            spec.bind(CaptureKey::Char('s'), "Short", Body::Short)
+                .unwrap();
+            spec.bind(CaptureKey::Char('t'), "Tall", Body::Tall)
+                .unwrap();
+            spec.bind(CaptureKey::Char('o'), "Other", Body::OtherClip)
+                .unwrap();
+            Some(spec)
+        }
+        fn update(&mut self, body: Body, _: &mut ShellCtx<SingleScreen, Body>) {
+            self.0 = body;
+        }
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<'_, Body>) -> SableElement {
+            let (id, lines) = match self.0 {
+                Body::Short => ("body", 1),
+                Body::Tall => ("body", 80),
+                Body::OtherClip => ("other", 80),
+            };
+            ui.scroll_area(id, |_| {
+                SableElement::stack(
+                    (0..lines)
+                        .map(|i| SableElement::text(i.to_string()))
+                        .collect(),
+                )
+            })
+        }
+    }
+
+    let mut h = ShellTestHarness::new(Review(Body::Short));
+    let short = h.observe();
+    assert_eq!(short.content_scroll["body"].max_offset_px, 0.0);
+    assert_eq!(short.capture.unwrap().scroll_target, None);
+    assert!(!short.status_msg.contains("f hints"));
+    h.dispatch_key_tokens("t");
+    let tall = h.observe();
+    assert!(tall.content_scroll["body"].max_offset_px > 100.0);
+    assert_eq!(tall.capture.unwrap().scroll_target.as_deref(), Some("body"));
+    for (key, down) in [
+        ("shift-j", true),
+        ("shift-k", false),
+        ("ctrl-d", true),
+        ("ctrl-u", false),
+    ] {
+        let before = h.observe().content_scroll["body"].offset_px;
+        h.dispatch_key_tokens(key);
+        let after = h.observe().content_scroll["body"].offset_px;
+        assert!(
+            if down { after > before } else { after < before },
+            "{key}: {before} -> {after}"
+        );
+    }
+
+    // A cached handle from the previous view must not receive hidden scrolls.
+    h.dispatch_key_tokens("o");
+    let other = h.observe();
+    assert!(!other.content_scroll.contains_key("body"));
+    assert_eq!(other.capture.unwrap().scroll_target, None);
+    h.dispatch_key_tokens("shift-j ctrl-d");
+    assert_eq!(h.observe().content_scroll["other"].offset_px, 0.0);
+    h.dispatch_key_tokens("t");
+    assert_eq!(h.observe().content_scroll["body"].offset_px, 0.0);
+    h.dispatch_key_tokens("s");
+    assert_eq!(h.observe().capture.unwrap().scroll_target, None);
+    h.dispatch_key_tokens("escape");
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    assert!(h.observe().status_msg.contains("f hints"));
+    h.dispatch_key_tokens("space c");
+    assert_eq!(h.observe().mode_kind, "Capture");
+    assert!(!h.observe().status_msg.contains("f hints"));
+    h.assert_invariants("short capture resumed");
 }
