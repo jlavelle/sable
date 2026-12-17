@@ -1816,6 +1816,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                         entity.clone(),
                     )
                     .ui_focused(focused)
+                    .show_entry_hint(env.mode.is_quiescent())
                     .ime_focus(env.focus_handle.clone())
                     .on_mouse_down(move |ev, _, cx| {
                         click_cb(id_s.clone(), ev.position, cx);

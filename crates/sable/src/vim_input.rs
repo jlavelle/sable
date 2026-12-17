@@ -740,6 +740,7 @@ pub struct VimInput {
     id: ElementId,
     state: Entity<VimInputState>,
     ui_focused: bool,
+    show_entry_hint: bool,
     ime_focus: Option<FocusHandle>,
     on_mouse_down: Option<ClickCallback>,
 }
@@ -750,9 +751,15 @@ impl VimInput {
             id: id.into(),
             state,
             ui_focused: false,
+            show_entry_hint: true,
             ime_focus: None,
             on_mouse_down: None,
         }
+    }
+
+    pub(crate) fn show_entry_hint(mut self, show: bool) -> Self {
+        self.show_entry_hint = show;
+        self
     }
 
     pub fn ui_focused(mut self, focused: bool) -> Self {
@@ -802,7 +809,7 @@ impl RenderOnce for VimInput {
                 EmbeddedVimSubmode::Visual => ("VIS", colors.warning),
                 _ => ("VIM", colors.accent),
             }
-        } else if self.ui_focused {
+        } else if self.ui_focused && self.show_entry_hint {
             ("i/RET", colors.fg_muted)
         } else {
             ("", colors.fg_muted)

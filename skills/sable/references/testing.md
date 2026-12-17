@@ -45,7 +45,7 @@ Include the first and last movement, an off-screen move, and a pane round trip. 
 
 Read the rendered header, buttons, footer, local menu and mode legend independently of the binding declarations. For each advertised chord, start from the pictured state, press the exact sequence and assert its effect. Repeat on C, an empty result, and with a dialog in front. Unavailable actions should disappear or be visibly disabled. Check that no action reaches a background item.
 
-- For Capture, compare `capture.legend` to the fixture's permitted actions. Test entry, an unbound key, `escape`, changing rows while suspended, `space c` and returning from an editor. A screen designed for Normal should stay there after refresh.
+- For Capture, compare `capture.legend` to the fixture's permitted actions. Test entry, an unbound key, `escape`, changing rows while suspended, `space c` and returning from an editor. Inspect the focused field in both screenshots. Its Normal entry hint must disappear when Capture owns Enter. A screen designed for Normal should stay there after refresh.
 - For scrolling, first prove overflow with `max_offset_px > 0`. Test `shift-j`, `shift-k`, `ctrl-d` and `ctrl-u` separately where advertised. Start with room in the requested direction. Compare the intended clip's offset before and after each key and check adjacent clips stay put. A combined sequence can pass when only one key works. Change the same clip from short to tall and back. Assert `capture.scroll_target` changes from `None` to the clip ID and back without a second key. Remove the clip, try the keys, then remount it and verify its offset stayed put.
 
 #### Exercise every way out
