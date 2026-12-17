@@ -13,6 +13,8 @@ sable puts the invariants of a keyboard-first modal GUI into Rust's type system 
 
 ## Runtime invariants
 
+For application behavior beyond these checks, see [Reviewing a keyboard workflow](interaction.md).
+
 `ModalShell::check_invariants`, which `sable::testkit::verify_app_laws` and the control socket call, reports each violation as a tagged message:
 
 - `[FOCUS-MISSING]`: the focused ID names no registered control on the active layer.

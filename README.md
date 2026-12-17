@@ -40,7 +40,7 @@ nix run github:jlavelle/sable
 ## Features
 
 - **Modal keyboard grammar**: `h`/`j`/`k`/`l` spatial navigation in two dimensions, `C-h`/`j`/`k`/`l` pane switching, `C-d`/`u`, `C-f`/`b`, `J`/`K`, and `gg`/`G` content scrolling, `f` hints, `V` visual selection, `y` yank, `/` search, `:` Ex commands with completion, declarative Capture mode (`Esc` to Normal, `SPC c` / `:capture` to resume), and a `SPC` leader with which-key popups. Each screen binds its own keys under the `,` local leader.
-- **Typed collections**: tables, lists, and pickers of any `ModalItem`, with view-only sorting and filtering, multi-row yank in view order, and inline cell editing that sends a message rather than mutating rows.
+- **Typed collections**: tables, lists, and pickers of any `ModalItem`, with tables supporting view-only sorting and filtering, multi-row yank in view order, and inline cell editing that sends a message rather than mutating rows.
 - **Overlays**: confirm dialogs, drawers, fuzzy pickers, help, and custom modals on one layer stack that restores focus on close and sends exactly one terminal message.
 - **Vim text fields**: embedded `vim-engine-rs` editing with IME input.
 - **Splits**: sidebar, aside, and bottom panes with a keyboard resize mode.
@@ -80,6 +80,7 @@ nix fmt
 
 - [Documentation index](doc/README.md)
 - [Agent Experience (AX) laws and gates](doc/ax.md)
+- [Reviewing a keyboard workflow](doc/interaction.md)
 - [Themes](doc/themes.md)
 
 ## License
