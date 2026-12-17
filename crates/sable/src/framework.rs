@@ -466,6 +466,30 @@ impl SableElement {
         Self(SableMeter::new(value, max).into_any_element())
     }
 
+    /// Full-width line chart. Samples share a fixed zero-based scale.
+    pub fn line_chart(series: Vec<(SableTone, Vec<Option<f32>>)>, ceiling: f32) -> Self {
+        Self(
+            crate::primitives::SablePlot {
+                series,
+                ceiling,
+                stacked: false,
+            }
+            .into_any_element(),
+        )
+    }
+
+    /// Stacked bars with a common bucket width. Set the ceiling to the largest stack total.
+    pub fn stacked_bars(series: Vec<(SableTone, Vec<Option<f32>>)>, ceiling: f32) -> Self {
+        Self(
+            crate::primitives::SablePlot {
+                series,
+                ceiling,
+                stacked: true,
+            }
+            .into_any_element(),
+        )
+    }
+
     pub fn sparkline(samples: Vec<f32>, tone: SableTone) -> Self {
         Self(SableSparkline::new(samples, tone).into_any_element())
     }

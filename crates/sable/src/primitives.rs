@@ -852,3 +852,108 @@ pub fn highlight_segments(text: &str, matched_byte_indices: &[usize]) -> Vec<(St
     }
     out
 }
+
+/// Equal-width buckets. Missing values break a line and contribute nothing to stacks.
+#[derive(IntoElement)]
+pub struct SablePlot {
+    pub series: Vec<(SableTone, Vec<Option<f32>>)>,
+    pub ceiling: f32,
+    pub stacked: bool,
+}
+
+fn plot_value(value: Option<f32>, ceiling: f32) -> Option<f32> {
+    value
+        .filter(|v| v.is_finite())
+        .map(|v| (v / ceiling).clamp(0., 1.))
+}
+
+impl RenderOnce for SablePlot {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui::{Bounds, fill, size};
+        let palette = &cx.theme().colors;
+        let grid = palette.fg_muted.alpha(0.25);
+        let series: Vec<_> = self
+            .series
+            .into_iter()
+            .map(|(tone, values)| (palette.tone(tone), values))
+            .collect();
+        let count = series
+            .iter()
+            .map(|(_, v)| v.len())
+            .max()
+            .unwrap_or_default();
+        let ceiling = self.ceiling;
+        div().w_full().h(px(130.)).flex_shrink_0().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    if count == 0 || !ceiling.is_finite() || ceiling <= 0. {
+                        return;
+                    }
+                    let width = f32::from(bounds.size.width);
+                    let height = (f32::from(bounds.size.height) - 4.).max(1.);
+                    let x = f32::from(bounds.origin.x);
+                    let y = f32::from(bounds.origin.y) + 2.;
+                    let step = width / count as f32;
+                    let rect = |left: f32, top: f32, w: f32, h: f32| {
+                        Bounds::new(point(px(left), px(top)), size(px(w), px(h)))
+                    };
+                    for fraction in [0., 0.5, 1.] {
+                        window.paint_quad(fill(rect(x, y + height * fraction, width, 1.), grid));
+                    }
+                    let mut totals = vec![0_f32; count];
+                    for (color, values) in series {
+                        let mut prev = None;
+                        for (i, raw) in values.into_iter().enumerate() {
+                            let Some(v) = plot_value(raw, ceiling) else {
+                                prev = None;
+                                continue;
+                            };
+                            let left = x + i as f32 * step;
+                            if self.stacked {
+                                let base = totals[i];
+                                let top = (base + v).min(1.);
+                                if top > base {
+                                    window.paint_quad(fill(
+                                        rect(
+                                            left,
+                                            y + height * (1. - top),
+                                            step * 0.85,
+                                            height * (top - base),
+                                        ),
+                                        color,
+                                    ));
+                                }
+                                totals[i] = top;
+                            } else {
+                                let top = y + height * (1. - v);
+                                let center = left + step / 2.;
+                                let pt = point(px(center), px(top));
+                                if let Some(start) = prev {
+                                    let mut path = PathBuilder::stroke(px(1.75));
+                                    path.move_to(start);
+                                    path.line_to(pt);
+                                    if let Ok(line) = path.build() {
+                                        window.paint_path(line, color);
+                                    }
+                                }
+                                window.paint_quad(fill(rect(center - 1., top - 1., 2., 2.), color));
+                                prev = Some(pt);
+                            }
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+#[test]
+fn plot_samples_have_a_fixed_scale_and_preserve_gaps() {
+    assert_eq!(plot_value(None, 100.), None);
+    assert_eq!(plot_value(Some(f32::NAN), 100.), None);
+    assert_eq!(plot_value(Some(25.), 100.), Some(0.25));
+    assert_eq!(plot_value(Some(110.), 100.), Some(1.));
+    assert_eq!(plot_value(Some(-2.), 100.), Some(0.));
+}
