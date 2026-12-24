@@ -1,0 +1,10 @@
+[
+  {"name":"top","keys":"g g","expect":{"content_scroll_at_top":["shift"]}},
+  {"name":"earlier","click_at":"earlier","expect":{"focused_id":"reply","regions_in_view":["shift:06:50"]}},
+  {"name":"focus","hint_for":"reply","expect":{"focused_id":"reply","mode_badge":"INSERT","app":{"posts":0}}},
+  {"name":"draft","keys":"shift-m e e t space a t space shift-c left","expect":{"focused_id":"reply","mode_badge":"INSERT","app":{"posts":0}}},
+  {"name":"queue","click_at":"arrivals","expect":{"focused_id":"reply","mode_badge":"INSERT","app":{"pending":true,"draft":""}}},
+  {"name":"deliver","click_at":"arrivals","expect":{"focused_id":"reply","mode_badge":"INSERT","app":{"arrived":true,"draft":"","posts":0},"regions_in_view":["shift:06:50"],"targets_in_view":["latest"]}},
+  {"name":"catch-up","click_at":"latest","keys":"s e c t o r space","expect":{"focused_id":"reply","mode_badge":"INSERT","app":{"draft":"","posts":0},"content_scroll_at_end":["shift"]}},
+  {"name":"posted","click_at":"post","expect":{"focused_id":"reply","mode":"UiNormal","regions_in_view":["shift:post-1"],"app":{"last":"Meet at sector C","posts":1,"draft":"","entries":22}}}
+]

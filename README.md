@@ -31,6 +31,25 @@ fn main() {
 
 Start with the [complete one-screen application](skills/sable/SKILL.md#first-screen), then try [confirming a queued job](skills/sable/references/confirm.md). Run `nix develop -c cargo test -p sable --features testkit --doc` to check the skill's Rust examples. The [reference application](crates/sable-demo) combines four screens.
 
+Run `nix develop -c cargo run -p sable-demo --example screen-composition` to [edit a passenger notice](doc/examples.md#screen-composition). Try a narrow window, review the exact wording and cancel. On Sway, `nix develop -c ./scripts/sable-example screen-composition` opens a tab with [live feedback](doc/feedback.md).
+
+Use the [visual tour](doc/examples.md#visual-tour) to compare all sixteen examples in both themes. Try [adaptive commands](doc/examples.md#adaptive-commands) for a crowded toolbar, [scannable rows](doc/examples.md#scannable-rows) and [batch actions](doc/examples.md#batch-actions) for tables, or [live reading](doc/examples.md#live-reading) and [data states](doc/examples.md#data-states) for incoming updates.
+
+Open [List and detail](doc/examples.md#list-and-detail) with `nix develop -c ./scripts/sable-example list-detail`. Two reports have the same title. Add a new arrival with `,i` then `,l`, open advanced search with `,a` and see which draft survives.
+
+Try [Settings](doc/examples.md#settings) with `nix develop -c cargo run -p sable-demo --example settings`. Edit one reminder while another saves. On Sway, `nix develop -c ./scripts/sable-example settings` opens a tab with [live feedback](doc/feedback.md).
+
+The [smaller examples](doc/examples.md) isolate pieces of that interaction. Use `layout`, `actions`, `text-input` and `choices` for the form, or `typography`, `colors`, `surfaces` and `document` for reading, state cues and code.
+
+For a private [native replay](skills/sable/references/driver.md), build the example and inspect the captures and measured results in `screenshots/edit`.
+
+```sh
+nix develop -c cargo build -p sable-demo --example text-input
+nix develop -c ./scripts/headless-sway ./scripts/sable-drive --example text-input --resolution 400x520 --out screenshots/edit
+```
+
+For a visual tour, run `./scripts/check-ax-gates` and open `screenshots/examples/index.html` locally. The [gallery](doc/examples.md#visual-tour) groups the actual application captures by task, size and theme.
+
 Run the reference application with Nix.
 
 ```sh
@@ -80,7 +99,12 @@ nix fmt
 ## Documentation
 
 - [Design guide](doc/design.md)
+- [Runnable examples and roadmap](doc/examples.md)
+- [Replaying interrupted commands, batch actions and edits](doc/workflow-review.md)
+- [Replaying search, refresh and interrupted replies](doc/list-detail-review.md)
+- [Replaying interrupted saves and input](doc/settings-review.md)
 - [Comparing designs and verifying results](doc/review.md)
+- [Reproducing input, retry and visibility failures](doc/reminder-review.md)
 - [Live review and feedback](doc/feedback.md)
 - [Documentation index](doc/README.md)
 - [Agent Experience (AX) laws and gates](doc/ax.md)

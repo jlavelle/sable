@@ -1,0 +1,13 @@
+[
+  {"name": "find", "keys": "g g , d , u ctrl-t", "expect": {"mode": "TextCursor", "regions_in_view": ["shift:06:50"], "app": {"pending": true}}},
+  {"name": "press", "click_at": [13, 181], "expect": {"mode": "TextCursor"}},
+  {"name": "select", "keys": "v e e", "expect": {"mode": "TextSelection", "app": {"pending": true}}},
+  {"name": "updates", "wait_app": {"arrived": true}, "wait_app_timeout": 12, "expect": {"mode": "TextSelection", "regions_in_view": ["shift:06:50"], "app": {"entries": 21, "posts": 0}}},
+  {"name": "resize", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x520"], "expect": {"mode": "TextSelection", "regions_in_view": ["shift:06:50"], "viewport": [320, 520]}},
+  {"name": "hide-caption", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x419"], "expect": {"mode": "TextSelection", "regions_in_view": ["shift:06:50"], "viewport": [320, 419]}},
+  {"name": "restore-caption", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x420"], "expect": {"mode": "TextSelection", "regions_in_view": ["shift:06:50"], "viewport": [320, 420]}},
+  {"name": "yank", "run": ["wtype", "-s", "120", "-k", "y", "-s", "120"], "expect": {"mode": "TextCursor"}},
+  {"name": "bytes", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; timeout 2 wl-paste --no-newline | cmp - <(printf %s 'The west')"]},
+  {"name": "reply", "click_at": "reply", "expect": {"focused_id": "reply", "mode_badge": "INSERT", "app": {"posts": 0}}},
+  {"name": "return", "keys": "shift-m e e t space a t space s e c t o r space shift-c escape escape shift-g", "expect": {"content_scroll_at_end": ["shift"], "targets_exclude": ["latest"], "focused_id": "reply", "app": {"draft": "Meet at sector C", "posts": 0}}}
+]

@@ -1,0 +1,5 @@
+[
+  {"name":"prefix","keys":"i B a","expect":{"mode_badge":"INSERT","focused_id":"reply","targets_in_view":["reply"]}},
+  {"name":"letter","keys":"l left","expect":{"mode_badge":"INSERT","focused_id":"reply","targets_in_view":["reply"]}},
+  {"name":"posted","double_click_at":"post","expect":{"mode":"UiNormal","focused_id":"reply","app":{"last":"Bal","posts":1,"draft":""}}}
+]

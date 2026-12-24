@@ -1,0 +1,17 @@
+[
+  {"name": "range-with-marks", "keys": "x j x j j x g g { l enter } g g v j", "expect": {"mode": "UiVisual", "visual_range": ["185", "184"], "selection_counts": {"reports": 3}, "targets_exclude": ["reports:row:182"]}},
+  {"name": "keep-marks", "keys": "escape , r", "expect": {"overlays": ["assign:185,184:hidden:182"], "app": {"review": [185, 184], "calls": []}, "selection_counts": {"reports": 3}}},
+  {"name": "unmark", "keys": "escape g g shift-x space s c g g", "expect": {"focused_id": "reports:check:185", "selection_counts": {"reports": 0}, "table_rows": {"reports": 6}}},
+  {"name": "name-filter", "keys": "x j j x : f i l t e r space e l i enter", "expect": {"table_rows": {"reports": 1}, "selection_counts": {"reports": 2}, "focused_id": "reports:check:185", "targets_in_view": ["reports:row:185"]}},
+  {"name": "only-eli", "keys": ", r", "expect": {"overlays": ["assign:185:hidden:183"], "app": {"review": [185], "calls": []}}},
+  {"name": "cancel", "keys": "escape shift-x : f i l t e r space c l e a r enter", "expect": {"selection_counts": {"reports": 0}, "table_rows": {"reports": 6}, "focused_id": "reports:check:185"}},
+  {"name": "ascending", "click_at": "reports:col:id", "expect": {"focused_id": "reports:check:185", "focus_in_viewport": true, "targets_in_view": ["reports:row:185"]}},
+  {"name": "mark", "keys": "x , r", "expect": {"app": {"review": [185], "calls": []}}},
+  {"name": "reset", "keys": "escape shift-x : s o r t space n o n e enter g g { l enter }", "expect": {"selection_counts": {"reports": 0}, "table_rows": {"reports": 3}, "focus_in_viewport": true}},
+  {"name": "propose", "keys": ", u v j", "expect": {"focused_id": "reports:check:184", "mode": "UiVisual", "visual_range": ["185", "184"]}},
+  {"name": "reverse", "wait_app": {"first": 180}, "expect": {"mode": "UiVisual", "visual_range": ["184", "185"], "selection_counts": {"reports": 0}, "focus_in_viewport": true}},
+  {"name": "verify", "keys": "enter , r", "expect": {"overlays": ["assign:184,185"], "app": {"review": [184, 185], "calls": []}, "selection_counts": {"reports": 2}}},
+  {"name": "claimed", "wait_app": {"taken": [184]}, "expect": {"overlays": [], "selection_counts": {"reports": 1}, "app": {"calls": []}}},
+  {"name": "absent", "keys": ": f i l t e r space # 1 8 9 enter , r", "expect": {"overlays": [], "table_rows": {"reports": 0}, "app": {"calls": []}, "targets_exclude": ["reports:row:185", "review"]}},
+  {"name": "eli", "keys": ": f i l t e r space # 1 8 5 enter , r", "expect": {"overlays": ["assign:185"], "app": {"review": [185], "calls": []}}}
+]

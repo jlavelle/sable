@@ -1,0 +1,15 @@
+[
+  {"name": "propose", "keys": "j x k v 2 j", "expect": {"mode": "UiVisual", "visual_range": ["185", "184", "183"], "range_unmarks": false, "selection_counts": {"reports": 1}}},
+  {"name": "mark-range", "keys": "enter", "expect": {"mode": "UiNormal", "selection_counts": {"reports": 3}, "focused_id": "reports:check:183"}},
+  {"name": "propose-unmark", "keys": "k g v", "expect": {"mode": "UiVisual", "visual_range": ["185", "184", "183"], "range_unmarks": true, "selection_counts": {"reports": 3}}},
+  {"name": "unmark-range", "keys": "x", "expect": {"mode": "UiNormal", "selection_counts": {"reports": 0}}},
+  {"name": "undo", "keys": "u", "expect": {"selection_counts": {"reports": 3}}},
+  {"name": "keep", "keys": "escape", "expect": {"selection_counts": {"reports": 3}}},
+  {"name": "clear", "keys": "shift-x", "expect": {"selection_counts": {"reports": 0}}},
+  {"name": "restore", "keys": "u", "expect": {"selection_counts": {"reports": 3}}},
+  {"name": "every-bag", "keys": "shift-x g g { l enter } v i e x", "expect": {"selection_counts": {"reports": 3}, "table_rows": {"reports": 3}}},
+  {"name": "clear-filter", "keys": "space s c", "expect": {"selection_counts": {"reports": 3}, "table_rows": {"reports": 6}}},
+  {"name": "next-mark", "keys": "g g ] m", "expect": {"focused_id": "reports:check:184"}},
+  {"name": "last-mark", "keys": "] m ] m", "expect": {"focused_id": "reports:check:181", "focus_in_viewport": true}},
+  {"name": "previous-mark", "keys": "[ m", "expect": {"focused_id": "reports:check:184"}}
+]

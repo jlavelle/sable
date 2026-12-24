@@ -1,0 +1,15 @@
+[
+  {"name":"partial","keys":", d f d","expect":{"mode":"Hint","hints_min":2}},
+  {"name":"wheel-up","wheel":{"at":[163,198],"steps":-8},"expect":{"mode":"Hint","hints_min":4,"content_scroll_at_top":["shift"]}},
+  {"name":"stale","keys":"j","expect":{"mode":"Hint","app":{"pending":false,"posts":0}}},
+  {"name":"wheel-down","keys":"Escape","wheel":{"at":[135,184],"steps":3},"expect":{"mode":"UiNormal","content_scroll_gt":{"shift":0}}},
+  {"name":"latest","keys":"G","expect":{"content_scroll_at_end":["shift"]}},
+  {"name":"earlier","click_at":"earlier","expect":{"regions_in_view":["shift:06:50"]}},
+  {"name":"short","drag":[[11,172],[123,172]],"expect":{"mode":"TextSelection"}},
+  {"name":"end","run":["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf old | wl-copy; wtype -s 120 -M ctrl -k c -m ctrl -s 150; timeout 2 wl-paste --no-newline | cmp - <(printf %s 'sector C.')"],"expect":{"mode":"TextCursor"}},
+  {"name":"resume","keys":"escape","expect":{"mode":"UiNormal","regions_in_view":["shift:06:50"]}},
+  {"name":"select","drag":[[12,149],[211,148],[58,174]],"expect":{"mode":"TextSelection"}},
+  {"name":"copy","run":["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf old | wl-copy; wtype -s 120 -M ctrl -k c -m ctrl -s 150; timeout 2 wl-paste --no-newline | cmp - <(printf %s 'The west lift is closed. Use the east lift by sector ')"],"expect":{"mode":"TextCursor"}},
+  {"name":"reply","click_at":"reply","keys":"M e e t space a t space s e c t o r space C","expect":{"mode_badge":"INSERT","focused_id":"reply","app":{"posts":0}}},
+  {"name":"posted","double_click_at":"post","expect":{"mode":"UiNormal","focused_id":"reply","app":{"last":"Meet at sector C","posts":1,"draft":""}}}
+]

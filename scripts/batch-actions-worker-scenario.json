@@ -1,0 +1,9 @@
+[
+  {"name": "start", "keys": "x j x j j x g g { l enter }", "expect": {"selection_counts": {"reports": 3}, "app": {"bags": true, "calls": [], "taken": []}}},
+  {"name": "race", "keys": ", u , r", "expect": {"overlays": ["assign:185,184:hidden:182"], "focused_id": "confirm:cancel", "app": {"review": [185,184], "race": true}}},
+  {"name": "reordered", "wait_app": {"first": 180}, "wait_app_timeout": 9, "expect": {"overlays": ["assign:185,184:hidden:182"], "app": {"review": [185,184], "calls": []}}},
+  {"name": "taken", "wait_app": {"race": false}, "wait_app_timeout": 12, "expect": {"overlays": [], "selection_counts": {"reports": 2}, "app": {"review": null, "calls": [], "taken": [184], "failed": []}}},
+  {"name": "again", "keys": ", r", "expect": {"overlays": ["assign:185:hidden:182"], "app": {"review": [185], "calls": []}}},
+  {"name": "apply", "keys": "l enter", "expect": {"overlays": [], "app": {"calls": [[185]], "assigned": [185], "taken": [184]}, "selection_counts": {"reports": 1}}},
+  {"name": "hidden", "click_at": "hidden", "expect": {"app": {"calls": [[185]], "bags": false, "taken": [184]}, "focused_id": "reports:check:182"}}
+]

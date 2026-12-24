@@ -1,8 +1,15 @@
-# Documentation
+# Sable documentation
 
-These pages cover sable's design rules and its theme format. Start from the [README](../README.md) for installation and development commands.
+Start with [installation and a first screen](../README.md#quick-start) or run a [small example](examples.md).
 
-- [Reviewing a keyboard workflow](interaction.md) covers action targets, list controls, mode decisions, hints and dialog exits.
-- [Agent Experience (AX)](ax.md): the structural laws applications must follow, the runtime invariants that check them, and the seven gates that enforce them.
-- [Themes](themes.md): the theme file format, the color tokens, and how to switch and add themes.
-- [Authoring skill](../skills/sable/SKILL.md): specification, layout and modal contracts, compiled worked example, and progressive-disclosure references (`skills/sable/references/`) for coding agents writing a sable application.
+| I want to… | Start here |
+| --- | --- |
+| Design a screen | [Design principles](design.md) and [themes](themes.md) |
+| Predict what a key will change | [Focus, selection, copying and editing](interaction.md) |
+| Compare designs and test the result | [Visual tour](examples.md#visual-tour), [review method](review.md) and [live F8 feedback](feedback.md) |
+| Reproduce a failure | [Six workflows from composition to live data](workflow-review.md), [Typography](typography-review.md), [Colors, Surfaces and Document](core-example-review.md), [the four reminder workflows](reminder-review.md), [Settings](settings-review.md) or [List and detail](list-detail-review.md) |
+| Choose the next example | [Further questions](examples.md#further-questions) |
+| Build and iterate on an example in this repository | [Sable examples project skill](../skills/sable-examples/SKILL.md) |
+| Build an app against Sable | [Authoring skill and compiled examples](../skills/sable/SKILL.md) |
+| Diagnose a failed check | [Structural laws, invariant messages and gates](ax.md) |
+| Verify an interaction | [ShellTestHarness](../skills/sable/references/testing.md) and [sable-drive](../skills/sable/references/driver.md) |

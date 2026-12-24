@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Check a visible letter beside the caret using two captures of the same field."""
+import json
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageChops
+
+
+def field(step):
+    rect = step["focused_bounds"]
+    x, y, w, h = (rect[k] for k in ("x", "y", "w", "h"))
+    with Image.open(step["png"]) as png:
+        scale = step["display_scale"]
+        area = tuple(round(v * scale) for v in (x, y, x + w, y + h))
+        return png.convert("RGB").crop(area)
+
+
+# "Ba" and "Bal" followed by Left. The mode, field and insertion point
+# stay put. A payload assertion alone also passes with a hidden letter.
+before, after, _ = json.loads((Path(sys.argv[1]) / "report.json").read_text())
+if before["focused_bounds"] != after["focused_bounds"]:
+    sys.exit("Reply moved while typing")
+a, b = field(before), field(after)
+box = ImageChops.difference(a, b).getbbox()
+if not box or box[3] - box[1] < a.height / 4:
+    sys.exit("Insert caret hides the l in Bal")
+print("PASS: lowercase l visible beside the insertion caret")

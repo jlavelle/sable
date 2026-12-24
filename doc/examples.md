@@ -16,6 +16,10 @@ Each [Cargo example](../crates/sable-demo/examples/) runs independently. Start w
 | Whose reply am I editing after a refresh or a search? | [List and detail](#list-and-detail) |
 | What stays visible while I edit and review a notice? | [Screen composition](#screen-composition) |
 | Can I still find Print after a resize? | [Adaptive commands](#adaptive-commands) |
+| Which Basel train can I catch after 07:20? | [Scannable rows](#scannable-rows) |
+| Which marks will this action affect? | [Batch actions](#batch-actions) |
+| Will I lose my place or my reply when the log changes? | [Live reading](#live-reading) |
+| How recent is this platform number? | [Data states](#data-states) |
 
 Run `nix develop -c ./scripts/sable-example screen-composition` for a tab on Sway or `nix develop -c cargo run -p sable-demo --example screen-composition` for a standalone window. Use the file name without `.rs`. Each tab uses its own sample data. No tab sends notifications or writes to a service.
 
@@ -234,6 +238,47 @@ In the [passenger notice](../crates/sable-demo/examples/screen-composition.rs), 
 Open the [day ticket](../crates/sable-demo/examples/adaptive-commands.rs) with Enter and return with Esc. Shrink the window until **Print** moves into **More**. Widen the window with Print focused. The same command should remain reachable, and More should disappear when every action fits.
 
 Try `Space Space`, type `print` and press Enter. Check one print and zero PDF copies. Add a reminder with `,a`. Inspect a refund with `,r` and choose Cancel. Verify that the ticket and reminder are still active. Nothing is printed, sent or refunded. **Start over** restores a refunded ticket.
+
+## Scannable rows
+
+The [departure board](../crates/sable-demo/examples/scannable-rows.rs) starts on the cancelled 07:24. Use `j j Enter` to check the next Basel service. IR 36 departs at 07:31 from platform 12. Esc returns to that service. A double-click also opens a row.
+
+Press `,u`. Bern becomes Bern Wankdorf and platform 7 becomes 11. Check the alignment against adjacent trains. From IR 36 use `k Enter` for the full name, then Esc. At 540 logical pixels **Train** appears between Destination and Platform. From Bern, use `3 w` for Platform in the compact layout or `4 w` with Train visible. Try `yy` on either side of the resize. `s` sorts a sortable column. Try `:filter 07:21` for a missing departure and **Clear filter** to recover.
+
+## Batch actions
+
+The [Bags desk](../crates/sable-demo/examples/batch-actions.rs) uses the same reports as [List and detail](#list-and-detail). Assign both black backpacks, leaving the bike keys unassigned.
+
+1. The ring starts on the first checkbox. Press Enter to check it, then `j Enter j j Enter` or the mouse to mark #185, #184 and #182. Click **Bags**, or press `gg { l Enter`, and run `:sort id`. Three reports are marked. Only two match.
+2. Use `,r` to review the IDs. Cancel with Esc and check the marks. Reopen and confirm with `l Enter`. #185 reaches Bags. #184 fails once.
+3. Choose **Retry #184** and review the one remaining backpack before confirming. Use **Show hidden** to return to the bike keys. `X` clears the mark and `u` brings it back. `u` never marks a report that was assigned.
+
+For a competing update, start fresh, mark the same reports, choose Bags and press `,u ,r`. Leave the review open. After two seconds the feed reverses. After five seconds another desk takes #184. The old decision closes without assigning anything. Review again and check the remaining recipient.
+
+## Live reading
+
+The [shift log](../crates/sable-demo/examples/live-reading.rs) opens at the newest message. Someone needs directions to the lift.
+
+1. Jump to Noah at 06:50 with `,d`. Queue three replies with `,u`. Press `i` to start a reply. Type `Meet at C` and move left once.
+2. Wait five seconds or click **Show now** while typing. Jo expands an earlier entry and three messages arrive. Noah’s directions should stay in place. Click **3 new messages**. Type `sector `, including the space. The reply should read **Meet at sector C**.
+3. Post and check the last entry. **Reset replies** restores the incoming history and keeps your posts. In Normal, `G` or `,l` returns to live reading. Queue another batch at the end to check automatic following.
+
+Try the jump from above with `gg ,n`. Sable [aligns the entry](../skills/sable/references/live-log.md) to the top when space allows. Try `Ctrl+t` on the passage, click its first word and use `v e e`. Resize across 420 pixels of height while the replies arrive. `y` should copy **The west** and leave the caret at the start.
+
+## Data states
+
+The [platform check](../crates/sable-demo/examples/data-states.rs) separates the last schedule from the latest attempt to update it. Wait two seconds for the 07:10 schedule. The 07:24 Basel train shows platform 6. **Refresh** fails. Check the time and warning before relying on that platform. **Retry** loads the 07:14 schedule with platform 9. **Stop** cancels the pending check.
+
+Try the following cases with **Events**. Type words to search the picker and press Enter to choose. The comma shortcuts work on the main screen.
+
+| Case | Try | What to check |
+| --- | --- | --- |
+| No matching trains | `gi`, then `Locarno` | **Clear** restores the departures without a request. |
+| No departures today | `,e` | The station answered with an empty schedule. Clearing the filter cannot add trains. |
+| Offline start | `,o` | No schedule is available. Retry gets a schedule and keeps the destination. |
+| Late reply | `,m`, wait for platform 6, then `,l` | The newer reply changes 6 to 9. Two seconds later the old reply leaves 9 in place. Keep typing during both. |
+
+Use `--arg=--manual` for the [step-by-step tour](../scripts/data-states-scenario.json) with the native driver. The [timed replay](../scripts/data-states-worker-scenario.json) runs with the default workers.
 
 ## Further questions
 

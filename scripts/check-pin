@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Verify the draft pin in the first capture after the report list reverses."""
+import json
+from pathlib import Path
+import sys
+
+from PIL import Image
+
+
+def center(step):
+    area = step["focused_bounds"]
+    scale = step["display_scale"]
+    x = round((area["x"] + area["w"] / 2) * scale)
+    y = round((area["y"] + area["h"] / 2) * scale)
+    # This patch is empty on the unmarked row and inside the 20px pin.
+    half = round(6 * scale)
+    with Image.open(step["png"]) as image:
+        patch = image.crop((x - half, y - half, x + half, y + half))
+        return max(patch.getcolors(patch.width * patch.height))[1]
+
+
+before, pinned, moved = json.loads((Path(sys.argv[1]) / "report.json").read_text())[:3]
+if moved["focused_bounds"]["y"] <= pinned["focused_bounds"]["y"]:
+    sys.exit("The report did not move")
+if center(before) == center(pinned) or center(pinned) != center(moved):
+    sys.exit("The F8 draft marker did not follow report #185")
+print("PASS: F8 draft marker followed the report through reorder")

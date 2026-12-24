@@ -1,0 +1,11 @@
+[
+  {"name": "range", "keys": "v 2 j", "expect": {"mode": "UiVisual", "visual_range": ["185", "184", "183"], "selection_counts": {"reports": 0}}},
+  {"name": "mark", "keys": "enter", "expect": {"mode": "UiNormal", "selection_counts": {"reports": 3}}},
+  {"name": "undo", "keys": "u", "expect": {"selection_counts": {"reports": 0}}},
+  {"name": "redo", "keys": "ctrl-r", "expect": {"selection_counts": {"reports": 3}}},
+  {"name": "next-mark", "keys": "] m", "expect": {"focused_id": "reports:check:183", "focus_in_viewport": true}},
+  {"name": "details", "keys": "o", "expect": {"overlays": ["report:183"], "regions_in_view": ["item"]}},
+  {"name": "close", "keys": "escape", "expect": {"overlays": [], "focused_id": "reports:check:183", "selection_counts": {"reports": 3}}},
+  {"name": "review", "keys": ", r", "expect": {"focused_id": "confirm:cancel", "app": {"review": [185, 184, 183], "calls": []}, "targets_in_view": ["confirm:cancel", "confirm:accept"]}},
+  {"name": "assign", "keys": "l enter", "expect": {"overlays": [], "app": {"calls": [[185, 184, 183]], "assigned": [183, 185], "failed": [184]}, "status_msg": "#185 → Bags · #183 → Books", "regions_in_view": ["scope"]}}
+]

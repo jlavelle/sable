@@ -73,6 +73,26 @@ examples = {
         ("find", "Search by name", "Print is available in the command palette at every width."),
         ("keep", "Keep the ticket", "After cancelling the refund, check the reminder and the number of prints."),
     ]),
+    "scannable-rows": ("Which Basel train can I catch after 07:20?", [
+        ("schedule", "Compare departures", "Follow the times and status words. The 07:24 service is cancelled."),
+        ("change", "Track the platform", "Bern becomes Bern Wankdorf. Its platform changes from 7 to 11 in the same column."),
+        ("platform", "Check the service", "The 07:31 IR 36 leaves from platform 12. Close to return to the same row."),
+    ]),
+    "batch-actions": ("Which marked reports will reach the Bags desk?", [
+        ("review", "Check the recipients", "Both backpacks are included. The marked bike keys are outside this filter."),
+        ("partial", "Find the failure", "Report #185 reached Bags. Only #184 needs a retry."),
+        ("keys", "Reveal the hidden mark", "Both backpacks are assigned. The bike keys are still marked and unassigned."),
+    ]),
+    "live-reading": ("Can I keep my place and finish a reply as messages arrive?", [
+        ("draft", "Read the directions", "Find Noah’s 06:50 message and the insertion point in the reply."),
+        ("arrivals", "Count new messages", "An earlier message grew and three arrived. Check the position of the passage and caret."),
+        ("posted", "Catch up and post", "The log follows the latest message again. Find the single reply about sector C."),
+    ]),
+    "data-states": ("How recent is the platform shown for the 07:24?", [
+        ("stale", "Inspect a failed refresh", "Platform 6 comes from the 07:10 schedule. Retry checks again."),
+        ("no-match", "Keep the filter", "The retry succeeded. Locarno still hides all three departures."),
+        ("reveal", "Clear the destination", "The 07:14 schedule puts the 07:24 Basel train on platform 9."),
+    ]),
 }
 
 

@@ -1,0 +1,21 @@
+[
+  {"name": "wide", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "540x450"], "expect": {"focused_id": "departures:row:ic3", "viewport": [540, 450]}},
+  {"name": "sort", "keys": ", u w w w w s", "expect": {"focused_id": "departures:cell:ic3:platform", "status_msg": "Sorted · Platform ▲"}},
+  {"name": "bern", "expect": {"focused_id": "departures:cell:ir15:platform", "app": {"bern_platform": 11}}, "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -k j -s 80 -k j -s 80 -k y -s 90 -k y -s 120"]},
+  {"name": "original", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; test \"$(wl-paste -n)\" = '11'"]},
+  {"name": "remove-train", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "539x450"], "expect": {"focused_id": "departures:cell:ir15:platform", "viewport": [539, 450]}},
+  {"name": "copy", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -k y -s 90 -k y -s 120"]},
+  {"name": "same", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; test \"$(wl-paste -n)\" = '11'"]},
+  {"name": "add-train", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "540x450"], "expect": {"viewport": [540, 450]}},
+  {"name": "unsupported", "keys": "b s", "expect": {"status_msg": "Cannot sort by train"}},
+  {"name": "code", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -k y -s 90 -k y -s 120"]},
+  {"name": "payload", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; test \"$(wl-paste -n)\" = 'IR 15'"]},
+  {"name": "same-platform", "keys": "w enter", "expect": {"overlays": ["details:ir15"], "app": {"open": "IR 15", "platform": 11}}},
+  {"name": "short", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"], "expect": {"regions_in_view": ["train"], "targets_in_view": ["back"], "viewport": [320, 360]}},
+  {"name": "dismiss", "keys": "escape", "expect": {"overlays": [], "focused_id": "departures:cell:ir15:platform", "focus_in_viewport": true}},
+  {"name": "still-platform", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -k y -s 90 -k y -s 120"]},
+  {"name": "clipboard", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; test \"$(wl-paste -n)\" = '11'"]},
+  {"name": "missing-time", "keys": "escape : f i l t e r space 0 7 : 2 1 enter", "expect": {"table_rows": {"departures": 0}, "focused_id": "clear", "focus_in_viewport": true}},
+  {"name": "by-name", "keys": ": f i l t e r space b e r n enter", "expect": {"table_rows": {"departures": 1}, "focused_id": "departures:row:ir15", "targets_in_view": ["departures:row:ir15"]}},
+  {"name": "open", "keys": "enter", "expect": {"overlays": ["details:ir15"], "app": {"open": "IR 15", "platform": 11}}}
+]

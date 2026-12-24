@@ -1,0 +1,7 @@
+[
+  {"name":"before","keys":", u w","expect":{"focused_id":"reports:row:185","app":{"first":185,"race":true}}},
+  {"name":"pin","keys":"f8 enter m a r k","expect":{"focused_id":"reports:row:185","app":{"first":185}}},
+  {"name":"order","wait_app":{"first":180},"wait_app_timeout":9,"expect":{"focused_id":"reports:row:185","app":{"calls":[]}}},
+  {"name":"move","keys":"tab","expect":{"focused_id":"reports:row:185"}},
+  {"name":"cancel","keys":"escape escape","expect":{"mode":"UiNormal","focused_id":"reports:row:185","app":{"calls":[]}}}
+]
