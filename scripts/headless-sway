@@ -8,7 +8,16 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 
-runtime="$(mktemp -d "${TMPDIR:-/tmp}/sable-sway.XXXXXX")"
+# Sway checks its generated IPC name even with SWAYSOCK set. Reserve
+# half the Linux socket path for the runtime suffix, UID and PID. Keep
+# the driver's temporary control socket short in the same session.
+tmp="${TMPDIR:-/tmp}"
+if [[ "$tmp" != /* ]] || (( $(printf %s "$tmp" | wc -c) > 54 )); then
+  runtime="$(mktemp -d /tmp/sable-sway.XXXXXX)"
+  export TMPDIR="$runtime"
+else
+  runtime="$(mktemp -d "$tmp/sable-sway.XXXXXX")"
+fi
 chmod 700 "$runtime"
 unset WAYLAND_DISPLAY DISPLAY I3SOCK
 export XDG_RUNTIME_DIR="$runtime" SWAYSOCK="$runtime/sway.sock"
@@ -35,4 +44,4 @@ swaymsg -t get_version >/dev/null || {
 
 WAYLAND_DISPLAY="$(find "$runtime" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -printf '%f\n' | head -1)"
 export WAYLAND_DISPLAY
-"$@"
+SABLE_HEADLESS_SWAY=1 "$@"

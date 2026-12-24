@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if [[ "${1:-}" == --help ]]; then
+  echo "usage: scripts/check-quick [SUITE...] [-- TEST_FILTER...]"
+  echo "Formats, type-checks everything, then runs the named suites."
+  echo "A suite is a file in crates/sable/tests, an example, or 'demo'."
+  echo "Without one, it runs the suites with uncommitted changes, and the"
+  echo "shared framework suites if a crate's own source changed."
+  exit 0
+fi
+
+suites=()
+while (($#)) && [[ "$1" != -- ]]; do
+  suites+=("$1")
+  shift
+done
+
+if ((${#suites[@]} == 0)); then
+  mapfile -t suites < <(
+    git status --porcelain --untracked-files=all -- crates | cut -c4- | sed -nE '
+      s|^crates/sable/tests/([^/.]+)\.rs$|\1|p
+      s|^crates/sable-demo/examples/([^/.]+).*|\1|p
+      s|^crates/sable-demo/src/.*|demo|p
+      s|^crates/sable(-core)?/src/.*|shared_keys\nmodal_shell_laws|p
+    ' | sort -u
+  )
+fi
+
+targets=()
+for suite in "${suites[@]}"; do
+  if [[ "$suite" == demo ]]; then
+    targets+=(--lib)
+  elif [[ -f "crates/sable/tests/$suite.rs" ]]; then
+    targets+=(--test "$suite")
+  elif [[ -f "crates/sable-demo/examples/$suite.rs" ]]; then
+    targets+=(--example "$suite")
+  else
+    echo "no suite named $suite" >&2
+    exit 2
+  fi
+done
+
+cargo fmt
+cargo check --workspace --all-targets --features sable/testkit
+if ((${#targets[@]})); then
+  cargo test --workspace --features sable/testkit --no-fail-fast "${targets[@]}" "$@"
+fi

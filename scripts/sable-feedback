@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Read local Sable feedback. Each stdout line is one JSON event."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+
+def state_dir():
+    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    return Path(os.environ.get("SABLE_FEEDBACK_DIR") or Path(state) / "sable/feedback")
+
+
+def notes(root):
+    for path in sorted(root.glob("*.json")):
+        try:
+            entry = json.loads(path.read_text())
+            if not isinstance(entry, dict) or entry.get("id") != path.stem:
+                raise ValueError("invalid note id")
+            yield entry
+        except (OSError, ValueError) as error:
+            print(f"{path}: {error}", file=sys.stderr)
+
+
+def emit(event, **data):
+    print(json.dumps(dict(event=event, **data), ensure_ascii=False), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(required=True, dest="command")
+    sub.add_parser("list", help="print pending notes").add_argument("--all", action="store_true")
+    sub.add_parser("watch", help="print pending notes, then changes until interrupted")
+    for name in ("resolve", "reopen"):
+        sub.add_parser(name).add_argument("id", help="note id or unique prefix")
+    args = parser.parse_args()
+    root = state_dir()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.command in ("resolve", "reopen"):
+        matches = [n["id"] for n in notes(root) if n["id"].startswith(args.id)]
+        if len(matches) != 1:
+            parser.error("expected a unique note id")
+        marker = root / (matches[0] + ".resolved")
+        if args.command == "resolve":
+            marker.touch(mode=0o600)
+        else:
+            marker.unlink(missing_ok=True)
+        emit(args.command, id=matches[0])
+        return
+    if args.command == "watch":
+        lock = (root / ".watch").open("a")
+        fcntl.flock(lock, fcntl.LOCK_SH)
+    previous = set()
+    first = True
+    while True:
+        pending = set()
+        for note in notes(root):
+            key = note["id"]
+            if (root / (key + ".resolved")).exists():
+                if getattr(args, "all", False):
+                    emit("resolved", note=note)
+                continue
+            pending.add(key)
+            if key not in previous:
+                emit("pending" if first else "note", note=note)
+        if args.command == "list":
+            return
+        for key in sorted(previous - pending):
+            emit("closed", id=key)
+        if first:
+            emit("watching", pending=len(pending))
+        first = False
+        previous = pending
+        time.sleep(0.4)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass

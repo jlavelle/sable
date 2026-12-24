@@ -79,6 +79,65 @@ impl TryFrom<String> for Rgba8 {
     }
 }
 
+impl fmt::Display for Rgba8 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02x}{:02x}{:02x}", self.r, self.g, self.b)?;
+        if self.a != 255 {
+            write!(f, "{:02x}", self.a)?;
+        }
+        Ok(())
+    }
+}
+
+impl Rgba8 {
+    /// Source-over composition of straight-alpha sRGB channels.
+    pub fn over(self, base: Self) -> Self {
+        let front = u32::from(self.a) * 255;
+        let back = u32::from(base.a) * (255 - u32::from(self.a));
+        let sum = front + back;
+        if sum == 0 {
+            return base;
+        }
+        let channel = |a, b| ((u32::from(a) * front + u32::from(b) * back + sum / 2) / sum) as u8;
+        Self {
+            r: channel(self.r, base.r),
+            g: channel(self.g, base.g),
+            b: channel(self.b, base.b),
+            a: ((sum + 127) / 255) as u8,
+        }
+    }
+
+    /// Replace the alpha channel with a fraction in the range 0 to 1.
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        Self {
+            a: (alpha.clamp(0., 1.) * 255.).round() as u8,
+            ..self
+        }
+    }
+
+    /// Contrast of the rendered foreground against an opaque background.
+    /// Resolve any translucent background layers with `over` first.
+    pub fn contrast_on(self, background: Self) -> Option<f64> {
+        fn luminance(color: Rgba8) -> f64 {
+            let linear = |x: u8| {
+                let x = f64::from(x) / 255.;
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        }
+        if background.a != 255 {
+            return None;
+        }
+        let front = luminance(self.over(background));
+        let back = luminance(background);
+        Some((front.max(back) + 0.05) / (front.min(back) + 0.05))
+    }
+}
+
 /// A theme's identifier, such as `nebula-dark`, made of ASCII letters, digits, `-`, `_` and `.`
 /// so it can be typed after `:theme` and `--theme=`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -199,6 +258,13 @@ macro_rules! color_tokens {
         /// The key of every [`ColorTokens`] field, in declaration order.
         pub const COLOR_TOKENS: &[&str] = &[$(stringify!($token)),+];
 
+        impl<C: Copy> ColorTokens<C> {
+            /// All named roles in theme declaration order, including translucent colors.
+            pub fn entries(&self) -> [(&'static str, C); COLOR_TOKENS.len()] {
+                [ $((stringify!($token), self.$token)),+ ]
+            }
+        }
+
         impl<C> ColorTokens<C> {
             /// Converts every token, passing `f` the token's name, and stops at the first error.
             pub fn try_map<D, E>(
@@ -270,6 +336,35 @@ impl<C: Copy> ColorTokens<C> {
             SableTone::Warning => self.warning,
             SableTone::Danger => self.danger,
         }
+    }
+}
+
+impl<C: Copy + PartialEq> ColorTokens<C> {
+    /// Fill for a text field on a dialog, where a theme may already use its
+    /// deepest background for the dialog itself.
+    pub fn dialog_field(&self) -> C {
+        if self.bg_deep == self.overlay {
+            self.bg
+        } else {
+            self.bg_deep
+        }
+    }
+}
+
+impl ColorTokens<Rgba8> {
+    /// Resolve a badge against a stable backing so a selected row cannot
+    /// wash out its text. Return (foreground, background) for inspection.
+    pub fn badge_pair(&self, tone: SableTone) -> (Rgba8, Rgba8) {
+        let tint = self.tone(tone);
+        let fill = tint.with_alpha(0.16).over(self.bg_deep);
+        let ink = if tint.contrast_on(fill).is_some_and(|ratio| ratio < 4.5)
+            && self.fg_strong.contrast_on(fill) > tint.contrast_on(fill)
+        {
+            self.fg_strong
+        } else {
+            tint
+        };
+        (ink, fill)
     }
 }
 

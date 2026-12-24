@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run every test, the framework beside the demo and its examples. The demo
+# writes its keys and wording to the given directory for check-keys and
+# check-wording.
+set -euo pipefail
+keys="$1"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+framework=(--workspace --exclude sable-demo --features sable/testkit)
+demo=(-p sable-demo --lib --bins --examples)
+
+cargo test "${framework[@]}" --no-run
+cargo test "${demo[@]}" --no-run
+
+output="$(mktemp)"
+trap 'rm -f "$output"' EXIT
+SABLE_KEY_LOG="$keys" cargo test --no-fail-fast "${demo[@]}" > "$output" 2>&1 &
+failed=0
+cargo test --no-fail-fast "${framework[@]}" || failed=1
+wait $! || failed=1
+cat "$output"
+exit $failed

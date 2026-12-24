@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Exercise driver preflight and reporting without a compositor or app binary."""
+from argparse import Namespace
+from pathlib import Path
+import json
+import runpy
+import tempfile
+
+scripts = Path(__file__).resolve().parent
+driver = runpy.run_path(str(scripts / "sable-drive"))
+
+
+def invalid(step, *parts):
+    try:
+        driver["validate_scenario"]([{"name": "retry", **step}])
+    except ValueError as error:
+        for part in ("step 1 (retry)", *parts):
+            assert part in str(error), error
+    else:
+        raise AssertionError(f"accepted invalid step {step}")
+
+
+invalid({"key": "j"}, ".key", "keys")
+invalid({"expect": {"focused": "minutes"}}, ".focused", "focused_id")
+invalid({"expect": {"focus_in_vewport": True}}, ".focus_in_vewport", "focus_in_viewport")
+invalid({"expect": {"targets_include": "x"}}, ".targets_include", "IDs")
+invalid({"expect": {"mode_badge": False}}, ".mode_badge", "string")
+invalid({"expect": {"hints_min": True}}, ".hints_min", "number")
+invalid({"expect": {"local_commands": {"save": "Save"}}}, ".local_commands", "command labels")
+invalid({"expect": {"active_hints": {"": "hh"}}}, ".active_hints", "labels by ID")
+invalid({"expect": {"active_hints": {"toggle": True}}}, ".active_hints", "labels by ID")
+invalid({"activate": False}, "hint_for")
+invalid({"wait_app_timeout": 1}, "wait_app")
+invalid({"wait_app_timeout": -1, "wait_app": {"ok": False}}, "positive number")
+invalid({"run": "echo wrong"}, "argv")
+invalid({"click_at": [100, True]}, "[x, y]")
+invalid({"click_at": [4, -1]}, "[x, y]")
+invalid({"double_click_at": ""}, "target ID")
+invalid({"click_at": "send", "double_click_at": [0, 0]}, "one pointer gesture")
+invalid({"drag": [[0, 0]]}, "drag", "points")
+invalid({"drag": [[4, 4], [4, -1]]}, "drag", "points")
+invalid({"drag": ["field", [4, 4]], "click_at": "field"}, "one pointer gesture")
+for bad in (0, False, 0.2, None, 1 << 20):
+    invalid({"wheel": {"at": "note", "steps": bad}}, "wheel", "steps")
+invalid({"wheel": {"at": [0, 10], "steps": 2, "step": 1}}, "wheel")
+invalid({"wheel": {"at": [0, 10], "steps": 2}, "drag": [[1, 1], [3, 3]]}, "one pointer gesture")
+driver["validate_scenario"]([
+    {"name": "select", "drag": [[10, 10], [90, 10], "note"]},
+    {"name": "up", "wheel": {"at": [9, 0], "steps": -1}},
+    {"name": "down", "wheel": {"at": "note", "steps": 3}},
+])
+invalid({"expect": {"targets_in_view": "send"}}, "IDs")
+
+state = {
+    "invariants_ok": True, "gpui_shell_focused": True, "mode_kind": "VimEdit", "mode_badge": "VIM·NORMAL",
+    "app": {"count": 1, "private": "omitted", "rows": [{"key": "a", "col": [1]}], "draft": None},
+    "visible_targets": ["note"],
+    "table_scroll_status": {"jobs": {"total_rows": 4, "visible_rows": 2}},
+    "regions": {"answer": {"fully_visible": False}, "title": {"fully_visible": True}},
+}
+check = driver["check_step_assertions"]
+assert not check(state, {"mode": "VimEdit", "mode_badge": "VIM·NORMAL", "regions_in_view": ["title"]})
+assert "VIM·NORMAL" in check(state, {"mode_badge": "INSERT"})[0]
+assert "outside" in check(state, {"regions_in_view": ["answer"]})[0]
+assert "title" in check(state, {"regions_in_view": ["typo"]})[0]
+assert check(state, {"app": {"count": True}})
+assert check(state, {"app": {"rows": [{"key": "a", "col": [True]}]}})
+assert not check(state, {"app": {"rows": [{"key": "a", "col": [1]}]}})
+assert not check(state, {"table_rows": {"jobs": 4}})
+assert check(state, {"table_rows": {"jobs": 2}})
+assert check(state, {"table_rows": {"missing": 0}})
+assert check(state, {"app": {"unknown": None}})
+step = {"name": "view", "wait_app": {"count": 1}, "expect": {"app": {"draft": None}}}
+args = Namespace(report_app=[], report_region=[], report_targets=False)
+project = driver["project_evidence"]
+empty = {"app": {}, "regions": {}, "table_rows": {}, "target_bounds": {}}
+assert project(state, {"name": "start"}, args) == empty
+assert project(state, {"expect": {"table_rows": {"jobs": 4}}}, args) == {
+    **empty, "table_rows": {"jobs": 4}
+}
+assert project(state, step, args) == {**empty, "app": {"count": 1, "draft": None}}
+args.report_region = ["answer", "absent"]
+assert project(state, {"expect": {"regions_in_view": ["title", "answer"]}}, args) == {
+    **empty, "regions": {**state["regions"], "absent": None}
+}
+assert project(state, step, args)["regions"] == {"answer": state["regions"]["answer"], "absent": None}
+args.report_region = []
+args.report_targets = True
+args.report_app = ["rows.0.key"]
+assert project(state, step, args) == {
+    **empty, "app": {"count": 1, "draft": None, "rows.0.key": "a"}, "visible_targets": ["note"]
+}
+
+state["viewport"] = [400, 520]
+state["target_bounds"] = {
+    "note": {"bounds": {"x": 10, "y": 75, "w": 90, "h": 30}, "fully_visible": True},
+    "partial": {"bounds": {}, "clip": {}, "fully_visible": False},
+}
+point = driver["click_point"]
+assert point("note", state) == [55, 90]
+pointer = driver["pointer_gesture"]
+assert pointer({"drag": [[11, 75], "note"]}, state) == {
+    "drag": [[11, 75], "note"], "points": [[11, 75], [55, 90]]
+}
+assert pointer({"wheel": {"at": "note", "steps": -1}}, state) == {
+    "wheel": {"at": "note", "steps": -1}, "point": [55, 90]
+}
+for bad in ({"drag": ["note", [400, 90]]}, {"wheel": {"at": "partial", "steps": 2}}):
+    try:
+        pointer(bad, state)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError(f"invalid gesture reached the compositor {bad}")
+assert point([0, 519], state) == [0, 519]
+for location in ("missing", "partial", [400, 100], [100, 520]):
+    try:
+        point(location, state)
+    except RuntimeError as error:
+        assert str(location) in str(error)
+    else:
+        raise AssertionError(f"accepted invalid click {location}")
+assert not check(state, {"targets_in_view": ["note"]})
+assert "outside" in check(state, {"targets_in_view": ["partial"]})[0]
+assert "missing target" in check(state, {"targets_in_view": ["missing"]})[0]
+args.report_targets = False
+projected = project(state, {"expect": {"targets_in_view": ["note"]}}, args)
+assert set(projected["target_bounds"]) == {"note"}
+
+assert check(state, {"local_commands": None})  # absent in an older build
+state["local_commands"] = None
+assert not check(state, {"local_commands": None})
+assert check(state, {"local_commands": {}})
+state["local_commands"] = {"w": "Retry job", "r": "Reopen"}
+assert not check(state, {"local_commands": {"w": "Retry job", "s": None}})
+assert check(state, {"local_commands": None})
+assert "Retry job" in check(state, {"local_commands": {"w": "Save"}})[0]
+assert check(state, {"local_commands": {"w": None}})
+assert project(state, {"name": "menu"}, args)["local_commands"] == state["local_commands"]
+state["active_hints"] = {"cancel": "hh"}
+state["app"]["dialog_canary_pct"] = "25%"
+assert not check(state, {"active_hints": {"cancel": "hh"}, "dialog_canary_pct": "25%"})
+assert "dialog_canary_pct='25%'" in check(state, {"dialog_canary_pct": "50%"})[0]
+assert check(state, {"active_hints": {"accept": "hh"}})
+assert "active_hints" not in project(state, {}, args)
+args.report_targets = True
+assert project(state, {}, args)["active_hints"] == {"cancel": "hh"}
+
+# A reviewer can open the last step while the driver publishes the next.
+with tempfile.TemporaryDirectory() as folder:
+    output = Path(folder)
+    path = output / "report.json"
+    publish = driver["write_report"]
+    publish(output, [])
+    assert json.loads(path.read_text()) == []
+    first = [{"name": "first", "step": 1}]
+    publish(output, first)
+    with path.open() as reader:
+        both = first + [{"name": "second", "step": 2}]
+        publish(output, both)
+        assert json.load(reader) == first
+        assert json.loads(path.read_text()) == both
+    publish(output, [])
+    assert json.loads(path.read_text()) == []
+    assert list(output.iterdir()) == [path]
+
+# The app can deliver the expected reply before the new controls have
+# painted. Use the frame carrying the reply for focus and invariant checks.
+wait_for_app_state = driver["wait_for_app_state"]
+scope = wait_for_app_state.__globals__
+send = scope["send_cmd"]
+def receive(_path, request):
+    painted = request["cmd"] == "wait_frame"
+    return {"ok": True, "state": {"app": {"done": True}, "invariants_ok": painted}}
+try:
+    scope["send_cmd"] = receive
+    assert wait_for_app_state(Path("test"), {"done": True})["invariants_ok"]
+    # The worker can finish while a frame request is already in flight.
+    # Its first positive observation can still carry the old layout.
+    observations = iter([(False, "Connecting"), (True, "Connecting"), (True, "Loaded")])
+    def during_frame(_path, request):
+        done, label = next(observations)
+        return {"ok": True, "state": {"app": {"done": done}, "label": label}}
+    scope["send_cmd"] = during_frame
+    assert wait_for_app_state(Path("test"), {"done": True})["label"] == "Loaded"
+
+    # An adaptive bar takes a measurement pass at the new width before
+    # deciding which commands fit. Only the last two frames agree.
+    widths = iter([(640, "print"), (320, "print"), (320, "more"), (320, "more")])
+    def during_resize(_path, request):
+        width, action = next(widths)
+        state = {"viewport": [width, 360], "visible_targets": [action], "focused_id": action}
+        return {"ok": True, "state": state}
+    scope["send_cmd"] = during_resize
+    seen = driver["wait_for_layout"](Path("test"), {"viewport": [320, 360]})
+    assert seen["focused_id"] == "more"
+finally:
+    scope["send_cmd"] = send
+
+scenarios = sorted(scripts.glob("*-scenario.json"))
+steps = sum(len(driver["read_scenario"](p)) for p in scenarios)
+print(f"PASS: driver rejects invalid checks, limits reports and recognizes {steps} steps in {len(scenarios)} scenarios")

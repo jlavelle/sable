@@ -1,3 +1,4 @@
 /target
 .scratch/
 /screenshots/
+/scripts/__pycache__/

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Check the review CLI with a scratch store and an actual streaming reader."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import tempfile
+
+
+def check(root):
+    cli = Path(__file__).with_name("sable-feedback").resolve()
+    env = dict(os.environ, SABLE_FEEDBACK_DIR=str(root))
+
+    def run(*args):
+        return subprocess.check_output([cli, *args], env=env, text=True)
+
+    def publish(key):
+        tmp = root / (key + ".tmp")
+        tmp.write_text(json.dumps({"id": key, "text": "first line\nZürich"}))
+        tmp.rename(root / (key + ".json"))
+
+    publish("aa11")
+    with subprocess.Popen([cli, "watch"], env=env, stdout=subprocess.PIPE, bufsize=0) as watch:
+        def event(name):
+            assert select.select([watch.stdout], [], [], 5)[0], f"missing event {name}"
+            message = json.loads(watch.stdout.readline())
+            assert message["event"] == name, message
+            return message
+
+        try:
+            assert event("pending")["note"]["id"] == "aa11"
+            assert event("watching")["pending"] == 1
+            with (root / ".watch").open() as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise AssertionError("missing watcher lock")
+            publish("aa22")
+            assert event("note")["note"]["text"] == "first line\nZürich"
+            assert subprocess.run([cli, "resolve", "aa"], env=env, stderr=subprocess.DEVNULL).returncode
+            run("resolve", "aa1")
+            assert event("closed")["id"] == "aa11"
+            assert json.loads(run("list"))["note"]["id"] == "aa22"
+            assert len(run("list", "--all").splitlines()) == 2
+            run("reopen", "aa11")
+            assert event("note")["note"]["id"] == "aa11"
+        finally:
+            watch.terminate()
+            watch.wait(timeout=5)
+    with (root / ".watch").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert len(run("list").splitlines()) == 2
+
+
+with tempfile.TemporaryDirectory() as directory:
+    check(Path(directory))
+print("PASS: feedback startup, watcher presence, delivery, resolution and replay")

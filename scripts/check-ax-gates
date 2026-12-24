@@ -3,32 +3,45 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$REPO_ROOT/Cargo.toml"
+cd "$REPO_ROOT"
 
-echo "==> [1/7] cargo fmt --check"
+echo "==> [1/8] cargo fmt --check"
 nix develop "$REPO_ROOT" -c cargo fmt --manifest-path "$MANIFEST" -- --check
 
-echo "==> [2/7] zero-GPUI wall: sable-demo reaches gpui only through sable (normal + dev + build deps)"
+echo "==> [2/8] zero-GPUI wall: sable-demo reaches gpui only through sable (normal + dev + build deps)"
 nix develop "$REPO_ROOT" -c cargo metadata --manifest-path "$MANIFEST" --format-version 1 | python3 "$REPO_ROOT/scripts/check-zero-gpui"
 
-echo "==> [3/7] zero #[allow(disallowed_*)] escapes in crates/sable-demo/"
+echo "==> [3/8] zero #[allow(disallowed_*)] escapes in crates/sable-demo/"
 if nix develop "$REPO_ROOT" -c rg -n 'allow\((clippy::)?disallowed' "$REPO_ROOT/crates/sable-demo/"; then
   echo "FAIL: found disallowed lint suppression in crates/sable-demo/"
   exit 1
 fi
 echo "PASS: zero disallowed-lint suppressions in crates/sable-demo/"
 
-echo "==> [4/7] cargo clippy --workspace --all-targets --features sable/testkit -- -D warnings"
+echo "==> [4/8] scaled sizes + cargo clippy --workspace --all-targets --features sable/testkit -- -D warnings"
+"$REPO_ROOT/scripts/check-sizes"
 nix develop "$REPO_ROOT" -c cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets --features sable/testkit -- -D warnings
 
-echo "==> [5/7] cargo test --workspace + cargo test --doc (SKILL.md compiles)"
-nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --workspace --features sable/testkit
+echo "==> [5/8] cargo test --workspace at 100% and 200% zoom + cargo test --doc (skill links and examples)"
+KEYS="$(mktemp -d)"
+trap 'rm -rf "$KEYS"' EXIT
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/check-tests" "$KEYS"
+mkdir "$KEYS/zoomed"
+SABLE_TEST_ZOOM=2 nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/check-tests" "$KEYS/zoomed"
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/check-feedback"
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/check-driver"
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/check-skill"
 nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --doc
 
-echo "==> [6/7] ./scripts/check-compile-fail"
+echo "==> [6/8] one key for each action across the examples and the demo"
+"$REPO_ROOT/scripts/check-keys" "$KEYS"
+
+echo "==> [7/8] ./scripts/check-compile-fail"
 "$REPO_ROOT/scripts/check-compile-fail"
 
-echo "==> [7/7] headless Sway: sable-drive --scenario demo-scenario.json --out screenshots/sable-demo"
+echo "==> [8/8] headless Sway: sable-drive --scenario demo-scenario.json --out screenshots/sable-demo"
 nix develop "$REPO_ROOT" -c cargo build --manifest-path "$MANIFEST" -p sable-demo
 nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/headless-sway" "$REPO_ROOT/scripts/sable-drive" --scenario "$REPO_ROOT/scripts/demo-scenario.json" --out "$REPO_ROOT/screenshots/sable-demo"
 
-echo "ALL 7/7 SABLE AX & QUALITY GATES PASSED!"
+
+echo "ALL 8/8 SABLE AX & QUALITY GATES PASSED!"

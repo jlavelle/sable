@@ -7,7 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, point, px};
+use crate::scale::px;
+use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, point};
 pub use sable_core::theme::{
     Appearance, COLOR_TOKENS, ColorRef, ColorTokens, Rgba8, Theme, ThemeDefinition, ThemeError,
     ThemeMode, ThemeName, ThemeSet,
@@ -27,7 +28,7 @@ pub enum Space {
 }
 
 impl Space {
-    pub const fn px(self) -> Pixels {
+    pub fn px(self) -> Pixels {
         match self {
             Self::S1 => px(2.0),
             Self::S2 => px(4.0),
@@ -57,7 +58,7 @@ pub enum FontSize {
 }
 
 impl FontSize {
-    pub const fn px(self) -> Pixels {
+    pub fn px(self) -> Pixels {
         match self {
             Self::Xs => px(11.0),
             Self::Sm => px(12.0),
@@ -97,13 +98,14 @@ pub fn overlay_shadow(color: Hsla) -> Vec<BoxShadow> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// Sizes are in logical pixels.
 pub struct ThemeMetrics {
     pub font_sans: SharedString,
     pub font_mono: SharedString,
-    pub control_height: Pixels,
-    pub control_padding: Pixels,
-    pub radius: Pixels,
-    pub border_width: Pixels,
+    pub control_height: f32,
+    pub control_padding: f32,
+    pub radius: f32,
+    pub border_width: f32,
 }
 
 impl Default for ThemeMetrics {
@@ -111,12 +113,31 @@ impl Default for ThemeMetrics {
         Self {
             font_sans: SharedString::new_static(".SystemUIFont"),
             font_mono: SharedString::new_static("JetBrains Mono"),
-            control_height: px(24.0),
-            control_padding: px(8.0),
-            radius: px(5.0),
-            border_width: px(1.0),
+            control_height: 24.,
+            control_padding: 8.,
+            radius: 5.,
+            border_width: 1.,
         }
     }
+}
+
+// An absent named font can silently fall back to the proportional UI face.
+fn installed_mono(names: &[String]) -> SharedString {
+    let families = [
+        "JetBrains Mono",
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Noto Sans Mono",
+        "Input Mono",
+        "Menlo",
+        "Consolas",
+        "Courier New",
+    ];
+    let name = families
+        .into_iter()
+        .find(|family| names.iter().any(|n| n == family))
+        .unwrap_or("monospace");
+    SharedString::new_static(name)
 }
 
 /// The theme on screen, with its colors converted for GPUI.
@@ -170,9 +191,17 @@ fn update_themes<R>(cx: &mut App, f: impl FnOnce(&mut ThemeSet, Option<Appearanc
     let system = system_appearance(cx);
     let state = cx.default_global::<ThemeState>();
     let out = f(&mut state.set, system);
-    state.active = SableTheme::from(state.set.active(system));
+    let mut active = SableTheme::from(state.set.active(system));
+    active.metrics.clone_from(&state.active.metrics);
+    state.active = active;
     cx.refresh_windows();
     out
+}
+
+pub(crate) fn resolved(cx: &App) -> &Theme {
+    cx.theme_set()
+        .get(cx.theme().name.as_str())
+        .expect("the active theme is registered")
 }
 
 pub trait ThemeExt {
@@ -213,13 +242,25 @@ fn state(cx: &App) -> &ThemeState {
 
 /// Installs the builtin themes unless the `App` already has a theme set.
 pub fn init(cx: &mut App) {
-    cx.default_global::<ThemeState>();
+    if cx.try_global::<ThemeState>().is_none() {
+        install(cx, ThemeSet::builtin());
+    }
 }
 
 /// Replaces the `App`'s theme set with `set`.
 pub fn install(cx: &mut App, set: ThemeSet) {
+    install_with_family(cx, set, None);
+}
+
+pub(crate) fn install_with_family(cx: &mut App, set: ThemeSet, sans: Option<String>) {
     let system = system_appearance(cx);
-    cx.set_global(ThemeState::new(set, system));
+    let mut state = ThemeState::new(set, system);
+    let names = cx.text_system().all_font_names();
+    state.active.metrics.font_mono = installed_mono(&names);
+    if let Some(family) = sans.filter(|family| names.contains(family)) {
+        state.active.metrics.font_sans = family.into();
+    }
+    cx.set_global(state);
 }
 
 #[derive(Debug)]
@@ -268,4 +309,18 @@ pub fn load_theme_dir(set: &mut ThemeSet, dir: &Path) -> Vec<(PathBuf, ThemeFile
         }
     }
     skipped
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn missing_preferred_font_uses_an_installed_monospace_family() {
+        let mut names = vec!["DejaVu Sans".to_owned(), "DejaVu Sans Mono".to_owned()];
+        assert_eq!(installed_mono(&names).as_ref(), "DejaVu Sans Mono");
+        names.push("JetBrains Mono".to_owned());
+        assert_eq!(installed_mono(&names).as_ref(), "JetBrains Mono");
+        assert_eq!(installed_mono(&[]).as_ref(), "monospace");
+    }
 }

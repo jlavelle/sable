@@ -2,14 +2,18 @@
 
 use std::rc::Rc;
 
+use crate::scale::{logical, px, stroke};
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
     PathBuilder, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, div, point, px,
+    canvas, div, point,
 };
 use sable_core::{core::WhichKeyEntry, yank::SableTone};
 
-use crate::theme::{ThemeExt as _, overlay_shadow};
+use crate::{
+    modal_shell::selection,
+    theme::{ThemeExt as _, overlay_shadow},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonStyle {
@@ -23,23 +27,70 @@ pub enum ButtonStyle {
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// Native border-noise-free tonal button.
+const BUTTON_X: f32 = 10.;
+const OUTLINE: f32 = 1.;
+const BUTTON_TEXT: f32 = 12.;
+
+impl ButtonStyle {
+    fn weight(self) -> FontWeight {
+        if self == Self::Primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        }
+    }
+
+    /// Include the two one-pixel edges reserved by the focus probe.
+    pub(crate) fn measured_width(self, label: &str, window: &Window, cx: &App) -> f32 {
+        let mut style = window.text_style();
+        style.font_family = cx.theme().metrics.font_sans.clone();
+        style.font_weight = self.weight();
+        let line = window.text_system().layout_line(
+            SharedString::from(label.to_owned()),
+            px(BUTTON_TEXT),
+            &[style.to_run(label.len())],
+            None,
+        );
+        logical(line.width).ceil() + 2. * (BUTTON_X + 1.)
+    }
+}
+
+/// A button with an outline, so it reads as a control before the pointer
+/// reaches it. The primary style has the only strong fill.
 #[derive(IntoElement)]
 pub struct SableButton {
-    id: SharedString,
+    press_id: SharedString,
     label: SharedString,
     style: ButtonStyle,
     prefix: Option<SharedString>,
+    compact: bool,
+    tab: bool,
+    focused: bool,
     on_click: Option<ClickHandler>,
 }
 
 impl SableButton {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        Self::for_action(&id.into(), &label, label.clone())
+    }
+
+    // Focus follows the control ID. A pending mouse press belongs to the
+    // action the user saw, e.g. Stop before it became Retry. Keep shortcut
+    // annotations out of this identity, both on the bar and in its menu.
+    pub(crate) fn press_id(id: &str, action: &str) -> SharedString {
+        format!("{}:{id}{action}", id.len()).into()
+    }
+
+    pub(crate) fn for_action(id: &str, action: &str, caption: SharedString) -> Self {
         Self {
-            id: id.into(),
-            label: label.into(),
+            press_id: Self::press_id(id, action),
+            label: caption,
             style: ButtonStyle::Secondary,
             prefix: None,
+            compact: false,
+            tab: false,
+            focused: false,
             on_click: None,
         }
     }
@@ -49,8 +100,24 @@ impl SableButton {
         self
     }
 
+    /// The outline joins the focus ring instead of dimming its inner edge.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
     pub fn prefix(mut self, prefix: impl Into<SharedString>) -> Self {
         self.prefix = Some(prefix.into());
+        self
+    }
+
+    pub(crate) fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub(crate) fn tab(mut self) -> Self {
+        self.tab = true;
         self
     }
 
@@ -66,29 +133,40 @@ impl SableButton {
 impl RenderOnce for SableButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        let (bg, fg, border_opt) = match self.style {
-            ButtonStyle::Primary => (
-                colors.accent.alpha(0.20),
-                colors.fg_strong,
-                Some(colors.accent),
-            ),
-            ButtonStyle::Secondary => (colors.surface, colors.fg_strong, None),
-            ButtonStyle::Ghost => (gpui::transparent_black(), colors.fg_muted, None),
-            ButtonStyle::Danger => (colors.danger.alpha(0.16), colors.danger, None),
+        let bg = match self.style {
+            ButtonStyle::Primary => colors.accent.alpha(0.20),
+            // Relative to whatever is behind it. The dark dialog uses the same
+            // shade as `surface`.
+            ButtonStyle::Secondary => colors.fg_strong.alpha(0.07),
+            ButtonStyle::Ghost => gpui::transparent_black(),
+            ButtonStyle::Danger => colors.danger.alpha(0.16),
         };
         let hover_bg = match self.style {
-            ButtonStyle::Primary => colors.accent.alpha(0.30),
+            ButtonStyle::Primary => colors.accent.alpha(0.25),
             ButtonStyle::Secondary | ButtonStyle::Ghost => colors.surface_raised,
-            ButtonStyle::Danger => colors.danger.alpha(0.26),
+            ButtonStyle::Danger => colors.danger.alpha(0.23),
+        };
+        let pressed = match self.style {
+            ButtonStyle::Primary => colors.accent.alpha(0.35),
+            ButtonStyle::Secondary | ButtonStyle::Ghost => colors.fg_strong.alpha(0.16),
+            ButtonStyle::Danger => colors.danger.alpha(0.32),
+        };
+        let outline = if self.focused {
+            colors.focus
+        } else {
+            colors.fg_muted.alpha(0.75)
         };
 
         let mut btn = div()
-            .id(self.id)
-            .px(px(10.0))
-            .py(px(4.0))
+            .id(self.press_id)
+            .px(px(if self.compact { 5. } else { BUTTON_X } - OUTLINE))
+            .py(px(4. - OUTLINE))
+            .border(px(OUTLINE))
+            .border_color(outline)
             .rounded(px(5.0))
             .bg(bg)
             .hover(move |s| s.bg(hover_bg))
+            .active(move |s| s.bg(pressed))
             .cursor_pointer()
             .flex()
             .flex_row()
@@ -96,22 +174,24 @@ impl RenderOnce for SableButton {
             .justify_center()
             .gap(px(5.0))
             .whitespace_nowrap()
-            .text_size(px(12.0))
-            .font_weight(if self.style == ButtonStyle::Primary {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(fg);
-        if let Some(bc) = border_opt {
-            btn = btn.border_1().border_color(bc);
-        }
+            .text_size(px(BUTTON_TEXT))
+            .font_weight(self.style.weight())
+            .text_color(colors.fg_strong);
         if let Some(pfx) = self.prefix {
             btn = btn.child(div().text_size(px(11.0)).child(pfx));
         }
-        btn = btn.child(self.label);
+        btn = if self.tab {
+            btn.min_w_0()
+                .child(div().min_w_0().truncate().child(self.label))
+        } else {
+            btn.child(self.label)
+        };
         if let Some(cb) = self.on_click {
-            btn = btn.on_click(move |ev, win, cx| cb(ev, win, cx));
+            btn = btn.on_click(move |ev, win, cx| {
+                if ev.click_count() <= 1 {
+                    cb(ev, win, cx);
+                }
+            });
         }
         btn
     }
@@ -135,20 +215,21 @@ impl SableBadge {
 
 impl RenderOnce for SableBadge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = &cx.theme().colors;
-        let mono = cx.theme().metrics.font_mono.clone();
-        let tint = colors.tone(self.tone);
-        div()
-            .px(px(6.0))
-            .py(px(1.5))
-            .rounded(px(4.0))
-            .bg(tint.alpha(0.16))
-            .font_family(mono)
-            .text_size(px(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tint)
-            .whitespace_nowrap()
-            .child(self.label)
+        let (ink, fill) = crate::theme::resolved(cx).colors.badge_pair(self.tone);
+        div().flex().items_center().child(selection::plain(
+            div()
+                .px(px(7.))
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(crate::theme::to_hsla(fill))
+                .text_size(px(12.))
+                // One badge must not make its table row taller than the rest.
+                .line_height(px(17.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(crate::theme::to_hsla(ink))
+                .whitespace_nowrap(),
+            self.label,
+        ))
     }
 }
 
@@ -179,12 +260,13 @@ impl RenderOnce for SableStatus {
             .gap(px(6.0))
             .whitespace_nowrap()
             .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot))
-            .child(
+            .child(selection::plain(
                 div()
                     .text_size(px(12.0))
-                    .text_color(colors.fg)
-                    .child(self.label),
-            )
+                    .line_height(px(20.))
+                    .text_color(colors.fg_strong),
+                self.label,
+            ))
     }
 }
 
@@ -220,7 +302,8 @@ impl RenderOnce for SableSwitch {
         let track_bg = if checked {
             colors.accent.alpha(0.35)
         } else {
-            colors.bg_deep
+            // A switch can sit on any surface, including a white dialog.
+            colors.fg_muted.alpha(0.25)
         };
         let knob_bg = if checked {
             colors.accent
@@ -230,6 +313,7 @@ impl RenderOnce for SableSwitch {
         let track = div()
             .w(px(28.0))
             .h(px(16.0))
+            .flex_shrink_0()
             .rounded_full()
             .bg(track_bg)
             .px(px(2.0))
@@ -245,8 +329,12 @@ impl RenderOnce for SableSwitch {
                     .rounded_full()
                     .bg(knob_bg),
             );
+        let hover = colors.fg_strong.alpha(0.07);
+        let pressed = colors.fg_strong.alpha(0.14);
         let mut root = div()
             .id(self.id)
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
             .px(px(4.0))
             .py(px(2.0))
             .rounded(px(5.0))
@@ -255,10 +343,10 @@ impl RenderOnce for SableSwitch {
             .flex_row()
             .items_center()
             .gap(px(7.0))
-            .whitespace_nowrap()
             .child(track)
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(12.0))
                     .text_color(if checked { colors.fg_strong } else { colors.fg })
                     .child(self.label),
@@ -348,10 +436,10 @@ impl RenderOnce for SableSparkline {
                     let min = samples.iter().copied().fold(f32::INFINITY, f32::min);
                     let max = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                     let span = (max - min).max(1e-3);
-                    let w = f32::from(bounds.size.width).max(1.0);
-                    let h = f32::from(bounds.size.height).max(1.0);
-                    let ox = f32::from(bounds.origin.x);
-                    let oy = f32::from(bounds.origin.y);
+                    let w = logical(bounds.size.width).max(1.0);
+                    let h = logical(bounds.size.height).max(1.0);
+                    let ox = logical(bounds.origin.x);
+                    let oy = logical(bounds.origin.y);
                     let pad = 2.0_f32;
                     let mut pb = PathBuilder::stroke(px(1.5));
                     for (i, &val) in samples.iter().enumerate() {
@@ -390,15 +478,17 @@ impl RenderOnce for SableCode {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let mono = cx.theme().metrics.font_mono.clone();
-        div()
-            .px(px(5.0))
-            .py(px(1.0))
-            .rounded(px(4.0))
-            .bg(colors.bg_deep)
-            .font_family(mono)
-            .text_size(px(11.0))
-            .text_color(colors.fg_strong)
-            .child(self.0)
+        selection::plain(
+            div()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(colors.bg_deep)
+                .font_family(mono)
+                .text_size(px(11.0))
+                .text_color(colors.fg_strong),
+            self.0,
+        )
     }
 }
 
@@ -420,7 +510,7 @@ impl RenderOnce for SableKbd {
             .px(px(6.0))
             .py(px(1.5))
             .rounded(px(4.0))
-            .bg(colors.bg_deep)
+            .bg(colors.bg)
             .font_family(mono)
             .text_size(px(10.5))
             .font_weight(FontWeight::SEMIBOLD)
@@ -541,22 +631,23 @@ impl SableField {
 impl RenderOnce for SableField {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        let mut col = div().w_full().flex().flex_col().gap(px(4.0)).child(
-            div()
-                .text_size(px(11.5))
-                .text_color(colors.fg_muted)
-                .child(self.label),
-        );
+        let mut col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(selection::plain(
+                div().text_size(px(11.5)).text_color(colors.fg_muted),
+                self.label,
+            ));
         if let Some(ch) = self.child {
             col = col.child(ch);
         }
         if let Some(h) = self.hint {
-            col = col.child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(colors.fg_muted)
-                    .child(h),
-            );
+            col = col.child(selection::plain(
+                div().text_size(px(10.5)).text_color(colors.fg_muted),
+                h,
+            ));
         }
         col
     }
@@ -566,6 +657,7 @@ impl RenderOnce for SableField {
 #[derive(IntoElement)]
 pub struct SableToolbar {
     children: Vec<AnyElement>,
+    compact: bool,
 }
 
 impl Default for SableToolbar {
@@ -578,7 +670,13 @@ impl SableToolbar {
     pub fn new() -> Self {
         Self {
             children: Vec::new(),
+            compact: false,
         }
+    }
+
+    pub(crate) fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
@@ -594,12 +692,12 @@ impl RenderOnce for SableToolbar {
             .w_full()
             .h(px(36.0))
             .flex_shrink_0()
-            .px(px(10.0))
+            .px(px(if self.compact { 8. } else { 10. }))
             .bg(colors.bg_sunken)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0));
+            .gap(px(if self.compact { 3. } else { 6. }));
         for ch in self.children {
             bar = bar.child(ch);
         }
@@ -613,6 +711,8 @@ pub struct SableStatusbar {
     mode: SharedString,
     message: SharedString,
     right: SharedString,
+    hints: bool,
+    message_first: bool,
 }
 
 impl SableStatusbar {
@@ -625,12 +725,110 @@ impl SableStatusbar {
             mode: mode.into(),
             message: message.into(),
             right: right.into(),
+            hints: false,
+            message_first: false,
         }
+    }
+
+    pub(crate) fn hints(mut self, hints: bool) -> Self {
+        self.hints = hints;
+        self
+    }
+
+    // A result or instruction needs the space more than the register does.
+    pub(crate) fn message_first(mut self, message_first: bool) -> Self {
+        self.message_first = message_first;
+        self
     }
 }
 
+// Half a word tells the reader less than a mark that there is more.
+fn whole_parts(message: &str, fits: impl Fn(&str) -> bool) -> String {
+    let mut end = message.len();
+    while let Some(cut) = message[..end].rfind(" · ") {
+        let short = format!("{} …", &message[..cut]);
+        if fits(&short) {
+            return short;
+        }
+        end = cut;
+    }
+    message.to_owned()
+}
+
+#[cfg(test)]
+#[test]
+fn a_long_status_drops_whole_parts() {
+    let fit = |n: usize| {
+        whole_parts("Range 2 · Enter keep · Esc cancel", move |s| {
+            s.chars().count() <= n
+        })
+    };
+    assert_eq!(fit(24), "Range 2 · Enter keep …");
+    assert_eq!(fit(15), "Range 2 …");
+    assert_eq!(fit(3), "Range 2 · Enter keep · Esc cancel");
+}
+
 impl RenderOnce for SableStatusbar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Reserve the mode, register and pane before choosing whole shortcuts.
+        let width = |text: &str, family: SharedString, size: f32| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::font(family),
+                color: cx.theme().colors.fg,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(
+                    text.replace(['\n', '\r'], " ").into(),
+                    px(size),
+                    &[run],
+                    None,
+                )
+                .width()
+        };
+        let mono = cx.theme().metrics.font_mono.clone();
+        let mut available =
+            window.viewport_size().width - px(58.) - width(&self.mode, mono.clone(), 11.);
+        let wanted = if self.message_first {
+            width(&self.message, cx.theme().metrics.font_sans.clone(), 11.5).max(px(100.))
+        } else {
+            px(100.)
+        };
+        if available - width(&self.right, mono.clone(), 11.) < wanted {
+            self.right = self
+                .right
+                .rsplit(" · ")
+                .next()
+                .unwrap_or("")
+                .to_owned()
+                .into();
+        }
+        available -= width(&self.right, mono, 11.);
+        let fits =
+            |text: &str| width(text, cx.theme().metrics.font_sans.clone(), 11.5) <= available;
+        if !self.message.is_empty() && !fits(&self.message) {
+            if !self.hints {
+                self.message = whole_parts(&self.message, fits).into();
+            } else {
+                let mut parts = Vec::new();
+                for hint in self
+                    .message
+                    .split(" · ")
+                    .filter(|s| !matches!(*s, "sable ready" | "? help"))
+                {
+                    parts.push(hint);
+                    if !fits(&format!("{} · ? help", parts.join(" · "))) {
+                        parts.pop();
+                    }
+                }
+                parts.push("? help");
+                self.message = parts.join(" · ").into();
+            }
+        }
         let colors = &cx.theme().colors;
         let mono = cx.theme().metrics.font_mono.clone();
         div()
@@ -669,8 +867,7 @@ impl RenderOnce for SableStatusbar {
                         div()
                             .text_size(px(11.5))
                             .text_color(colors.fg)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(self.message),
                     ),
             )
@@ -786,14 +983,17 @@ impl SableWhichKey {
 }
 
 impl RenderOnce for SableWhichKey {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let mono = cx.theme().metrics.font_mono.clone();
+        // Allow two columns on small screens. The panel consumes 30 px in
+        // padding and borders, and the gap between the columns takes 10 px.
+        let min_width = ((window.viewport_size().width - px(40.)) / 2.).clamp(px(120.), px(160.));
         let mut grid = div().flex().flex_row().flex_wrap().gap(px(10.0));
         for e in self.entries {
             grid = grid.child(
                 div()
-                    .min_w(px(160.0))
+                    .min_w(min_width)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -811,7 +1011,7 @@ impl RenderOnce for SableWhichKey {
             .w_full()
             .rounded(px(8.0))
             .bg(colors.overlay)
-            .border_1()
+            .border(px(1.))
             .border_color(colors.overlay_border)
             .shadow(overlay_shadow(colors.shadow_overlay))
             .px(px(14.0))
@@ -890,16 +1090,18 @@ impl RenderOnce for SablePlot {
                     if count == 0 || !ceiling.is_finite() || ceiling <= 0. {
                         return;
                     }
-                    let width = f32::from(bounds.size.width);
-                    let height = (f32::from(bounds.size.height) - 4.).max(1.);
-                    let x = f32::from(bounds.origin.x);
-                    let y = f32::from(bounds.origin.y) + 2.;
+                    let width = logical(bounds.size.width);
+                    let height = (logical(bounds.size.height) - 4.).max(1.);
+                    let x = logical(bounds.origin.x);
+                    let y = logical(bounds.origin.y) + 2.;
                     let step = width / count as f32;
                     let rect = |left: f32, top: f32, w: f32, h: f32| {
                         Bounds::new(point(px(left), px(top)), size(px(w), px(h)))
                     };
                     for fraction in [0., 0.5, 1.] {
-                        window.paint_quad(fill(rect(x, y + height * fraction, width, 1.), grid));
+                        let start = point(px(x), px(y + height * fraction));
+                        let line = Bounds::new(start, size(px(width), stroke(1.)));
+                        window.paint_quad(fill(line, grid));
                     }
                     let mut totals = vec![0_f32; count];
                     for (color, values) in series {
@@ -956,4 +1158,58 @@ fn plot_samples_have_a_fixed_scale_and_preserve_gaps() {
     assert_eq!(plot_value(Some(25.), 100.), Some(0.25));
     assert_eq!(plot_value(Some(110.), 100.), Some(1.));
     assert_eq!(plot_value(Some(-2.), 100.), Some(0.));
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+    use crate::{target::BoundsBook, theme};
+
+    struct Buttons(BoundsBook);
+
+    impl gpui::Render for Buttons {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.0.begin_frame();
+            let mut row = div().flex().flex_row().items_start();
+            for (id, style) in STYLES {
+                let button = SableButton::new(id, LABEL).style(style);
+                row = row.child(crate::target::probe_target(
+                    &self.0, id, false, false, cx, button,
+                ));
+            }
+            row
+        }
+    }
+
+    const LABEL: &str = "Try again";
+    const STYLES: [(&str, ButtonStyle); 4] = [
+        ("primary", ButtonStyle::Primary),
+        ("secondary", ButtonStyle::Secondary),
+        ("ghost", ButtonStyle::Ghost),
+        ("danger", ButtonStyle::Danger),
+    ];
+
+    // The command bar decides what fits from the measured width.
+    #[test]
+    fn an_outline_adds_nothing_to_the_measured_width_of_a_button() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(theme::init);
+        let book = BoundsBook::new();
+        let painted = book.clone();
+        let window = cx.add_window(|_, _| Buttons(painted));
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |_, window, cx| {
+                for (id, style) in STYLES {
+                    let bounds = book.get(id).unwrap();
+                    // The probe sits inside its own two edges.
+                    let measured = style.measured_width(LABEL, window, cx) - 2.;
+                    assert!(
+                        (bounds.w - measured).abs() <= 1.,
+                        "{id}: {bounds:?} {measured}"
+                    );
+                }
+            })
+            .unwrap();
+    }
 }

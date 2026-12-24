@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use proptest::prelude::*;
 use sable::{
+    core::{SharedAction, sable_match},
     framework::{
         CaptureError, CaptureKey, CaptureSpec, FrameError, KeymapError, LocalKeymap, ModalItem,
-        PickerSpec, ShellObservation, TableColumn, TableSpec, UiFrame, YankPayload,
+        PickerSpec, SableElement, ShellObservation, TableColumn, TableSpec, UiFrame, YankPayload,
         code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
     },
     shell::{PaneId, SelectionSet, SortDir, SplitLayout},
@@ -84,6 +85,9 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
     let mut selection_counts = BTreeMap::new();
     selection_counts.insert("items".into(), 2);
     ShellObservation {
+        viewport: [1440., 900.],
+        display_scale: 1.,
+        zoom_percent: 100,
         screen_id: "Items".into(),
         mode_kind: "UiNormal".into(),
         mode_badge: "NORMAL".into(),
@@ -91,20 +95,25 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
         focused_id: "items:row:ITEM-101".into(),
         editing_cell_row: None,
         focused_bounds: None,
+        target_bounds: Default::default(),
+        regions: Default::default(),
         gpui_shell_focused: true,
         bounds_missing_targets: Vec::new(),
         frame_errors: Vec::new(),
         overlay_stack: Vec::new(),
         visual_range: Vec::new(),
+        range_unmarks: false,
         selection_counts,
         table_scroll_status: BTreeMap::new(),
         content_scroll: BTreeMap::new(),
+        horizontal_scroll: BTreeMap::new(),
         non_yankable_actions: Vec::new(),
         splits: SplitLayout::default(),
         sidebar_visible: true,
         aside_visible: true,
         bottom_split_visible: false,
         theme: "nebula-dark".into(),
+        local_commands: None,
         active_hints: HashMap::new(),
         active_hints_count: 0,
         visible_targets: Vec::new(),
@@ -138,6 +147,16 @@ proptest! {
             digest.chars().count()
         );
     }
+}
+
+#[test]
+fn a_table_filter_requires_contiguous_text_even_if_search_accepts_an_abbreviation() {
+    let rows = sample_rows();
+    let spec = demo_table_spec();
+    assert!(sable_match(&rows[0].search_haystack(), "aqe").is_some());
+    assert!(spec.view_indices(&rows, "aqe", None).is_empty());
+    assert_eq!(spec.view_indices(&rows, " QUEUE lease ", None), [0]);
+    assert_eq!(spec.view_indices(&rows, "102   beta", None), [1]);
 }
 
 #[test]
@@ -209,14 +228,53 @@ fn ui_frame_error_paths() {
     dup_rows.push(rows[0].clone());
     let _ = ui.collection("row", &dup_rows, |r| DemoMsg::Open(r.id.clone()));
 
+    let options = [("", "Any"), ("  ", "None"), ("any", "Any")];
+    let choose = |key: String| {
+        assert_eq!(key, "any", "invalid options must not construct messages");
+        DemoMsg::Toggle
+    };
+    let _ = ui.segmented("train", "Train", "any", &options, choose);
+    let _ = ui.radio_group("line", "Line", "any", &options, choose);
+    let _ = ui.dismiss_button("cancel", "Cancel");
+    let _ = ui.live_log(
+        "events",
+        ["key", "key", "  "].map(|key| (key, SableElement::text("Message"))),
+    );
+    for key in ["key", "  "] {
+        let failure = FrameError::InvalidLogKey {
+            log: "events".into(),
+            key: key.into(),
+        };
+        assert!(errors.contains(&failure));
+        assert!(failure.to_string().contains("unique nonblank key"));
+    }
+    assert!(errors.contains(&FrameError::DismissOutsideModal("cancel".into())));
+    for group in ["train", "line"] {
+        for position in [1, 2] {
+            let bad = FrameError::BlankOptionKey {
+                group: group.into(),
+                position,
+            };
+            assert!(errors.contains(&bad));
+            let message = bad.to_string();
+            assert!(message.starts_with("[FRAME-OPTION-KEY]"));
+            assert!(message.contains(group) && message.contains("\"any\""));
+        }
+        assert!(
+            controls
+                .iter()
+                .any(|c| c.id.as_str() == format!("{group}:any"))
+        );
+    }
     assert!(errors.contains(&FrameError::DuplicateControlId("btn:ok".into())));
     assert!(errors.contains(&FrameError::EmptyYankPayload("btn:bad".into())));
     assert!(errors.contains(&FrameError::DuplicateControlId(format!(
         "row:{}",
         rows[0].id
     ))));
-    // 1 valid button + 3 unique rows out of 4 = 4 registered controls (no partial short-circuit!)
-    assert_eq!(controls.len(), 4);
+    // Keep the valid button, three unique rows, two valid options and the scroll probe.
+    assert!(controls.iter().any(|c| c.id.as_str() == "scroll:events"));
+    assert_eq!(controls.len(), 7);
 }
 
 #[test]
@@ -240,6 +298,11 @@ fn unified_picker_and_local_keymap_error_paths() {
     assert!(reserved.to_string().contains("[KEYMAP-RESERVED]"));
     let dup = km.bind('a', "Dup", DemoMsg::Toggle).unwrap_err();
     assert_eq!(dup, KeymapError::DuplicateLocalKey('a'));
+    let taken = km
+        .bind('n', "Switch departure", DemoMsg::Toggle)
+        .unwrap_err()
+        .to_string();
+    assert!(taken.contains("Narrow or widen the text"), "{taken}");
     assert!(dup.to_string().contains("[KEYMAP-DUP]"));
 }
 
@@ -301,4 +364,20 @@ fn code_block_line_marking_checks_inclusive_absolute_ranges() {
     assert!(is_line_marked(120, &ranges));
     assert!(!is_line_marked(121, &ranges));
     assert!(!is_line_marked(100, &[]));
+}
+
+#[test]
+fn shared_actions_bring_their_key_and_their_name() {
+    let mut keys = LocalKeymap::new();
+    keys.bind_shared(SharedAction::Wrap, 1).unwrap();
+    keys.bind_shared_for(SharedAction::Save, "draft", 2)
+        .unwrap();
+    let bound: Vec<_> = keys
+        .entries()
+        .iter()
+        .map(|b| (b.key, b.label.as_str()))
+        .collect();
+    assert_eq!(bound, [('w', "Wrap long lines"), ('s', "Save draft")]);
+    let twice = keys.bind_shared(SharedAction::Save, 3).unwrap_err();
+    assert_eq!(twice, KeymapError::DuplicateLocalKey('s'));
 }

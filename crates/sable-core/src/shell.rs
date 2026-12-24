@@ -266,6 +266,33 @@ impl SplitLayout {
     }
 }
 
+/// What the focus ring surrounds inside a table row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowPart {
+    Check,
+    #[default]
+    Whole,
+    Cell(&'static str),
+}
+
+impl RowPart {
+    pub fn column(self) -> Option<&'static str> {
+        match self {
+            Self::Cell(column) => Some(column),
+            Self::Check | Self::Whole => None,
+        }
+    }
+
+    /// The ID of this part, given its row's.
+    pub fn id_in(self, row: &str) -> String {
+        match (self, row.split_once(":row:")) {
+            (Self::Check, Some((table, key))) => format!("{table}:check:{key}"),
+            (Self::Cell(column), Some((table, key))) => format!("{table}:cell:{key}:{column}"),
+            _ => row.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FocusSnapshot {
     pub target_id: String,
@@ -273,7 +300,12 @@ pub struct FocusSnapshot {
     pub region: String,
     pub want_x: Option<f32>,
     pub want_y: Option<f32>,
-    pub cell_col: Option<usize>,
+    pub part: RowPart,
+    /// Keep row commands in this table if the saved target disappears.
+    pub return_table: Option<&'static str>,
+    /// Row keys around a focused row, in view order. If the row leaves while
+    /// a layer is open, focus can still return beside it.
+    pub rows: Vec<String>,
 }
 
 impl FocusSnapshot {
@@ -284,7 +316,9 @@ impl FocusSnapshot {
             region: region.into(),
             want_x: None,
             want_y: None,
-            cell_col: None,
+            part: RowPart::Whole,
+            return_table: None,
+            rows: Vec::new(),
         }
     }
 }
@@ -373,6 +407,16 @@ impl<Id: PartialEq, Spec> LayerStack<Id, Spec> {
         self.frames.pop()
     }
 
+    /// Change where focus lands when the layer covering `id` closes.
+    pub fn retarget_return(&mut self, id: &Id, from: &str, to: &str) {
+        if let Some(pos) = self.frames.iter().position(|f| f.id == *id)
+            && let Some(above) = self.frames.get_mut(pos + 1)
+            && above.saved_focus.target_id == from
+        {
+            above.saved_focus.target_id = to.to_owned();
+        }
+    }
+
     pub fn remove(&mut self, id: &Id) -> Option<LayerFrame<Id, Spec>> {
         let pos = self.frames.iter().position(|f| f.id == *id)?;
         let removed = self.frames.remove(pos);
@@ -447,24 +491,21 @@ impl SelectionSet {
         visible_ids[lo..=hi].to_vec()
     }
 
-    pub fn insert_range(&mut self, visible_ids: &[String], anchor: usize, cursor: usize) -> usize {
-        let range = Self::effective_range(visible_ids, anchor, cursor);
-        let n = range.len();
-        for id in range {
-            self.marked.insert(id);
-        }
-        n
+    /// Whether [`Self::apply_range`] would unmark these rows, which it does
+    /// only when every one of them is marked.
+    pub fn unmarks_range(&self, range: &[String]) -> bool {
+        !range.is_empty() && range.iter().all(|id| self.marked.contains(id))
     }
 
-    pub fn toggle_range(&mut self, visible_ids: &[String], anchor: usize, cursor: usize) -> usize {
-        let range = Self::effective_range(visible_ids, anchor, cursor);
-        let n = range.len();
-        for id in range {
-            if !self.marked.remove(&id) {
-                self.marked.insert(id);
+    /// Give every row of the range the same mark and leave the others alone.
+    pub fn apply_range(&mut self, range: &[String]) {
+        if self.unmarks_range(range) {
+            for id in range {
+                self.marked.remove(id);
             }
+        } else {
+            self.marked.extend(range.iter().cloned());
         }
-        n
     }
 
     pub fn reconcile(&mut self, existing_ids: &[String]) {
@@ -564,7 +605,10 @@ pub fn compute_reveal_offset_y(
     let pad = padding
         .max(0.0)
         .min(((clip_bottom - clip_top) * 0.25).max(0.0));
-    let delta = if target_top < clip_top + pad {
+    // Aligning both edges of a target taller than its viewport would
+    // alternate between them on every frame.
+    let too_tall = target_bottom - target_top > clip_bottom - clip_top - 2.0 * pad;
+    let delta = if too_tall || target_top < clip_top + pad {
         (clip_top + pad) - target_top
     } else if target_bottom > clip_bottom - pad {
         (clip_bottom - pad) - target_bottom
@@ -608,14 +652,14 @@ pub struct ExCompletion {
 pub const UNIVERSAL_EX_COMMANDS: &[(&str, &str)] = &[
     ("filter ", "Filter active table/list rows (empty resets)"),
     ("filter clear", "Clear active table/list filter"),
-    ("clear", "Clear active filter and selection"),
+    ("clear", "Clear the search and filters"),
     ("theme", "Toggle between the dark and light theme"),
     ("dark", "Switch to the dark theme"),
     ("light", "Switch to the light theme"),
     ("sidebar", "Toggle left sidebar split"),
     ("aside", "Toggle right inspector split"),
     ("bottom", "Toggle bottom horizontal split"),
-    ("zoom", "Toggle maximize main pane"),
+    ("maximize", "Maximize the main pane, or restore the others"),
     ("reset-splits", "Reset all H/V split proportions"),
     ("capture", "Resume capture mode on the current screen"),
     ("help", "Open keybinding help modal"),

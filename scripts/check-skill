@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Check the standalone and project skills, including their different link scopes."""
+from pathlib import Path
+import re
+import sys
+
+repo = Path(__file__).resolve().parents[1]
+lib = (repo / "crates/sable/src/lib.rs").read_text()
+errors = []
+
+
+def check_skill(root, link_scope):
+    start = root / "SKILL.md"
+    pages = set(root.rglob("*.md"))
+    if start not in pages:
+        errors.append(f"Missing {start.relative_to(repo)}.")
+    linked = {start}
+
+    for page in sorted(pages):
+        name = page.relative_to(repo)
+        body = page.read_text(encoding="utf-8")
+        budget = 2000 if page == start else 2500
+        size = len(body.encode("utf-8"))
+        if size > budget:
+            errors.append(f"{name} uses {size} bytes. Trim to {budget} or link a separate worked example.")
+        if re.search(r"^```rust\b", body, re.M) and f'include_str!("../../../{name}")' not in lib:
+            errors.append(f"{name} has Rust examples. Include it in skill_doctest in crates/sable/src/lib.rs.")
+        # Both skills use inline Markdown links and plain section names.
+        prose = re.sub(r"^```.*?^```", "", body, flags=re.M | re.S)
+        for href in re.findall(r"\]\(([^)]+)\)", prose):
+            if "://" in href:
+                continue
+            path, _, fragment = href.partition("#")
+            dest = (page.parent / path).resolve() if path else page
+            if (
+                Path(path).is_absolute()
+                or not dest.is_relative_to(link_scope)
+                or dest.suffix != ".md"
+                or not dest.is_file()
+            ):
+                scope = "this repository" if link_scope == repo else str(root.relative_to(repo))
+                errors.append(f"{name} links to {href}. Use a relative Markdown page inside {scope}.")
+                continue
+            if page == start:
+                linked.add(dest)
+            if fragment:
+                headings = re.findall(r"^#+ (.+)$", dest.read_text(encoding="utf-8"), re.M)
+                ids = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+                if fragment not in ids:
+                    errors.append(f"{name} links to {href}. Check the heading in {dest.name}.")
+
+    for missing in sorted(pages - linked):
+        errors.append(f"Link {missing.relative_to(root)} from {start.relative_to(repo)} so readers can find it.")
+    return len(pages)
+
+
+standalone = repo / "skills/sable"
+count = check_skill(standalone, standalone)
+if errors:
+    sys.exit("\n".join(errors))
+print(f"Skill size, links and Rust example coverage checked in {count} pages.")

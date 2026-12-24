@@ -6,9 +6,9 @@ use sable_core::{
         spatial_neighbor, spatial_neighbor_in_pane, spatial_neighbor_with_want,
     },
     shell::{
-        FocusSnapshot, LayerStack, PaneId, ScrollAlign, SelectionSet, SplitAxis, SplitLayout,
-        SplitSlot, complete_ex_commands, compute_align_offset_y, compute_reveal_offset_y,
-        is_rect_visible_in_clip,
+        FocusSnapshot, LayerStack, PaneId, RowPart, ScrollAlign, SelectionSet, SplitAxis,
+        SplitLayout, SplitSlot, complete_ex_commands, compute_align_offset_y,
+        compute_reveal_offset_y, is_rect_visible_in_clip,
     },
     yank::YankPayload,
 };
@@ -235,7 +235,7 @@ proptest! {
             },
             4 => ModalMode::UiVisual { anchor: 4 },
             5 => ModalMode::Hint(sample_hints),
-            6 => ModalMode::Search { query: "api".into(), backward: false },
+            6 => ModalMode::Search { query: "api".into() },
             7 => ModalMode::Command { line: "filter fail".into(), selected: 0 },
             8 => ModalMode::VimEdit { submode: EmbeddedVimSubmode::Insert },
             9 => ModalMode::VimEdit { submode: EmbeddedVimSubmode::Visual },
@@ -252,16 +252,16 @@ proptest! {
 
     #[test]
     fn prop_layer_stack_push_pop_roundtrip_and_no_duplicates(
-        ops in prop::collection::vec((any::<bool>(), overlay_id_strategy(), 0usize..20, proptest::option::of(0usize..5)), 1..40),
+        ops in prop::collection::vec((any::<bool>(), overlay_id_strategy(), 0usize..20, proptest::option::of(prop::sample::select(vec!["gate", "train"]))), 1..40),
     ) {
         let mut stack: LayerStack<String, usize> = LayerStack::new();
         let mut expected_frames: Vec<(String, FocusSnapshot)> = Vec::new();
 
-        for (is_push, id, target_n, cell_col) in ops {
+        for (is_push, id, target_n, column) in ops {
             let id_s = id.to_owned();
             if is_push {
                 let mut snap = FocusSnapshot::new(format!("t:{target_n}"), PaneId::Main, "region:main");
-                snap.cell_col = cell_col;
+                snap.part = column.map_or(RowPart::Whole, RowPart::Cell);
                 let pushed = stack.push(id_s.clone(), target_n, snap.clone(), "ov:init");
                 let already = expected_frames.iter().any(|(k, _)| *k == id_s);
                 prop_assert_eq!(pushed, !already);
@@ -294,7 +294,7 @@ proptest! {
     #[test]
     fn prop_selection_set_subset_invariant_and_range_ops(
         initial_n in 0usize..15,
-        ops in prop::collection::vec((0u8..5, 0usize..20, 0usize..20), 1..50),
+        ops in prop::collection::vec((0u8..4, 0usize..20, 0usize..20), 1..50),
     ) {
         let mut items: Vec<String> = (0..initial_n).map(|i| format!("row-{i}")).collect();
         let mut sel = SelectionSet::new();
@@ -306,12 +306,10 @@ proptest! {
                     sel.toggle(&target, &items);
                 }
                 1 => {
-                    sel.insert_range(&items, a, b);
+                    let range = SelectionSet::effective_range(&items, a, b);
+                    sel.apply_range(&range);
                 }
                 2 => {
-                    sel.toggle_range(&items, a, b);
-                }
-                3 => {
                     if !items.is_empty() {
                         let idx = a % items.len();
                         items.remove(idx);
@@ -324,6 +322,31 @@ proptest! {
             }
             prop_assert!(sel.is_subset_of(&items), "selection {:?} escaped existing {:?}", sel.sorted_ids(), items);
         }
+    }
+
+    #[test]
+    fn prop_a_range_marks_all_of_its_rows_or_unmarks_them_all(
+        marked in prop::collection::vec(any::<bool>(), 1..15),
+        a in 0usize..20,
+        b in 0usize..20,
+    ) {
+        let items: Vec<String> = (0..marked.len()).map(|i| format!("row-{i}")).collect();
+        let mut sel = SelectionSet::new();
+        for (id, _) in items.iter().zip(&marked).filter(|(_, marked)| **marked) {
+            sel.toggle(id, &items);
+        }
+        let start = sel.clone();
+        let range = SelectionSet::effective_range(&items, a, b);
+        let was_all_marked = range.iter().all(|id| start.contains(id));
+        prop_assert_eq!(sel.unmarks_range(&range), was_all_marked);
+
+        sel.apply_range(&range);
+        prop_assert!(range.iter().all(|id| sel.contains(id) != was_all_marked));
+        sel.apply_range(&range);
+        prop_assert!(range.iter().all(|id| sel.contains(id) == was_all_marked));
+
+        let outside = items.iter().filter(|id| !range.contains(id));
+        prop_assert!(outside.clone().all(|id| sel.contains(id) == start.contains(id)));
     }
 
     #[test]
@@ -603,5 +626,84 @@ proptest! {
             prop_assert!(line.starts_with(&format!("#{idx}:")), "order broken at {idx}: {line:?}");
         }
         prop_assert!(sable_match(&clip, "#0:").is_some());
+    }
+}
+
+#[test]
+fn a_query_with_numbers_must_match_contiguously() {
+    for (hay, query) in [
+        ("#185 Eli 08:49", "#189"),
+        ("#185 Eli 08:49", "184"),
+        ("07:27 Bern 11", "07:21"),
+        ("Cancel #185 in 6s", "186"),
+    ] {
+        assert_eq!(sable_match(hay, query), None);
+    }
+    assert_eq!(
+        sable_match("Zürich 07:27", "07:27"),
+        Some(vec![8, 9, 10, 11, 12])
+    );
+    assert_eq!(sable_match("Basel SBB", "bsl"), Some(vec![0, 2, 4]));
+    for (text, query) in [
+        ("Über Olten", "ü"),
+        ("Neue Übersicht", "nü"),
+        ("Zürich", "ZÜ"),
+    ] {
+        assert!(sable_match(text, query).is_some(), "{query}");
+    }
+}
+
+#[test]
+fn a_name_on_screen_wins_over_letters_scattered_across_a_row() {
+    use sable_core::core::SearchMatch::{self, *};
+    let rows = [
+        "07:18 basel sbb ic 108 on time",
+        "07:27 bern wankdorf ir 15 on time",
+        "report type bags",
+    ];
+    assert_eq!(SearchMatch::for_targets(rows, "Bern"), Contains);
+    assert_eq!(
+        rows.map(|r| Contains.accepts(r, "Bern")),
+        [false, true, false]
+    );
+    assert_eq!(SearchMatch::for_targets(rows, "bsl"), Fuzzy);
+    assert_eq!(rows.map(|r| Fuzzy.accepts(r, "bsl")), [true, false, false]);
+    for absent in ["rosa", "botm", "#189", ""] {
+        assert!(!rows.iter().any(|r| Fuzzy.accepts(r, absent)), "{absent}");
+    }
+    assert!(Contains.accepts("Zürich", "ZÜR"));
+}
+
+#[test]
+fn a_fuzzy_guess_starts_each_word_it_uses() {
+    for (text, query, hit) in [
+        ("Resize splits", "rs", Some(vec![0, 2])),
+        ("Resize splits", "rsp", Some(vec![0, 7, 8])),
+        ("Simulate reorder and claim", "src", Some(vec![0, 9, 21])),
+        ("Approve selected PRs", "res", None),
+        ("Switch to previous screen", "res", None),
+        ("Reply to Maya", "re ma", Some(vec![0, 1, 5, 9, 10])),
+    ] {
+        assert_eq!(sable_match(text, query), hit, "{text} / {query}");
+    }
+    let long = "ab ".repeat(200);
+    assert_eq!(sable_match(&long, &"b".repeat(60)), None);
+}
+
+#[test]
+fn revealing_a_target_taller_than_its_viewport_settles_at_its_top() {
+    for clip in [0., 10., 30.] {
+        let mut offset = -40.;
+        for frame in 0..4 {
+            let top = 100. + offset;
+            match compute_reveal_offset_y(top, top + 50., 0., clip, offset, 200., 6.) {
+                Some(next) => {
+                    assert_eq!(frame, 0, "{clip}");
+                    offset = next;
+                }
+                None => assert!(frame > 0),
+            }
+        }
+        assert!((100. + offset) >= 0. && (100. + offset) <= 6.);
     }
 }

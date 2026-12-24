@@ -12,7 +12,6 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/jlavelle/sable"
-homepage = "https://github.com/jlavelle/sable"
 readme = "README.md"
 keywords = ["gui", "gpui", "vim", "modal", "keyboard"]
 categories = ["gui"]
@@ -26,7 +25,7 @@ sable = { path = "crates/sable" }
 sable-core = { path = "crates/sable-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-vim-engine-rs = { git = "https://github.com/jlavelle/vim-engine-rs", rev = "d8aec31b11b3a72e7cab4d398f0a97c59804bb0f" }
+vim-engine-rs = { git = "https://github.com/jlavelle/vim-engine-rs", rev = "70c835bd452fae29f35fb6ca504c45ad2919f752" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

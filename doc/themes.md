@@ -41,6 +41,20 @@ Hex colors take the CSS forms `#rgb`, `#rgba`, `#rrggbb` and `#rrggbbaa`. The al
 - **Marked text**: `mark` is the background and `mark_fg` the text.
 - **Status**: `info`, `success`, `warning` and `danger`.
 
+## Checking the rendered colors
+
+Open [Colors](examples.md#colors) and switch between Roles and Contrast. In a view, `ui.theme()` returns the active theme and `colors.entries()` enumerates its tokens. Use `Rgba8::over` to compose translucent fills in paint order and `contrast_on` for the final text pair. A translucent backdrop needs a known base first. `colors.badge_pair(tone)` supplies the same ink and backing as a status badge. Color and wording should agree even when the ink falls back to `fg_strong` for legibility.
+
+The [Document example](examples.md#document) uses `info` for JSON keys, `secondary` for strings, `warning` for numbers and `accent` for literals. A diff uses `success` for additions and `danger` for removals, with a light tint of the same color behind the line. Check the ink against both `bg_deep` and a marked line’s accent tint. Keep the signs and original punctuation legible when highlighting is disabled.
+
+## Fonts
+
+The default UI family is the system face. Applications can set `BootOptions::font_files` to a list of font files and `BootOptions::font_sans` to a family name before launch. Sable registers the files locally before resolving the families. An unavailable UI family leaves the system default in place. The standalone examples use the Nix shell’s Lato faces for regular, italic, medium, semibold and bold. Other applications keep their default font choices.
+
+Sable prefers JetBrains Mono. When that family is unavailable it checks installed alternatives, including DejaVu Sans Mono and Liberation Mono, before using the generic monospace family. Switching colors preserves the chosen font. Use the [typography example](examples.md) to inspect code, numerals and indentation.
+
+On Type scale and Unicode, `,f` shows the requested family, additional faces used during shaping and the number of missing glyphs. When the platform supplies only a face ID, the example prints that ID. IDs can change between processes. Zero missing glyphs does not establish that a translation, a grapheme sequence or a mixed-direction line is correct. For Code, the two advances show the measured width of `iiii` and `WWWW` under the selected family.
+
 ## Switching themes
 
 These Ex commands work in every sable application:

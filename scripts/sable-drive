@@ -11,7 +11,9 @@ Interactive control mode (against a running --control-sock instance):
   ./scripts/sable-drive --sock /tmp/sable.sock --keys "space w r k k" --shot /tmp/step.png
 """
 import argparse
+import difflib
 import json
+import math
 import os
 import socket
 import subprocess
@@ -40,6 +42,124 @@ CONTROL_PROJECTION = {
 }
 
 _MISSING = object()
+
+
+# One vocabulary for preflight and --check. Only the app projection is open-ended.
+POINTER_FIELDS = {
+    "click_at": "target ID or [x, y]", "double_click_at": "target ID or [x, y]",
+    "drag": "two or more points", "wheel": "{at, steps}",
+}
+STEP_FIELDS = {
+    "name": "label", "run": "argv", "keys": "string", "hint_for": "id",
+    "activate": "bool", "after_hint_keys": "string", "wait_app": "object",
+    **POINTER_FIELDS,
+    "wait_app_timeout": "positive number", "expect": "object",
+}
+EXPECT_FIELDS = {
+    "screen": "string", "mode": "string", "mode_badge": "string", "focused_id": "string",
+    "overlays": "IDs", "visual_range": "IDs", "range_unmarks": "bool", "selection_counts": "numbers by ID", "table_rows": "numbers by ID",
+    "targets_include": "IDs", "targets_exclude": "IDs", "regions_in_view": "IDs",
+    "targets_in_view": "IDs", "focus_in_viewport": "bool", "viewport": "width and height", "display_scale": "positive number", "zoom_percent": "positive number",
+    "theme": "string", "status_msg": "string", "app": "object",
+    "local_commands": "command labels or null", "active_hints": "labels by ID",
+    "hints_min": "number", "selected_count": "number", "scroll_below_gt": "number",
+    "bottom_split_visible": "bool", "bottom_split_height_gt": "number", "aside_width_gt": "number",
+    "form_region_id": "optional ID", "triage_filter": "string", "editing_cell_row": "optional ID",
+    "dialog_canary_pct": "string", "dialog_auto_rollback": "bool",
+}
+for _axis, _edge in (("content_scroll", "top"), ("horizontal_scroll", "start")):
+    EXPECT_FIELDS.update({
+        f"{_axis}_gt": "numbers by ID", f"{_axis}_absent": "IDs",
+        f"{_axis}_at_{_edge}": "IDs", f"{_axis}_at_end": "IDs",
+    })
+
+
+def valid_shape(value, kind: str) -> bool:
+    match kind:
+        case "number":
+            return type(value) in (int, float) and math.isfinite(value)
+        case "positive number":
+            return valid_shape(value, "number") and value > 0
+        case "target ID or [x, y]":
+            return valid_shape(value, "id") or (
+                isinstance(value, list) and len(value) == 2 and all(type(x) is int and x >= 0 for x in value)
+            )
+        case "two or more points":
+            return isinstance(value, list) and len(value) >= 2 and all(
+                valid_shape(p, "target ID or [x, y]") for p in value
+            )
+        case "{at, steps}":
+            # The wheel distance travels as signed 24.8 fixed-point.
+            return (
+                isinstance(value, dict) and value.keys() == {"at", "steps"}
+                and valid_shape(value["at"], "target ID or [x, y]")
+                and type(value["steps"]) is int and 0 < abs(value["steps"]) * 10 * 256 < 2**31
+            )
+        case "width and height":
+            return isinstance(value, list) and len(value) == 2 and all(valid_shape(x, "positive number") for x in value)
+        case "command labels or null":
+            return value is None or (valid_shape(value, "labels by ID") and all(len(k) == 1 for k in value))
+        case "labels by ID":
+            return isinstance(value, dict) and all(
+                valid_shape(k, "id") and (v is None or valid_shape(v, "id")) for k, v in value.items()
+            )
+        case "numbers by ID":
+            return isinstance(value, dict) and all(k and valid_shape(v, "number") for k, v in value.items())
+        case "IDs":
+            return isinstance(value, list) and all(valid_shape(x, "id") for x in value)
+        case "argv":
+            return isinstance(value, list) and bool(value) and all(isinstance(x, str) for x in value) and bool(value[0])
+        case "optional ID":
+            return value is None or valid_shape(value, "id")
+        case "id" | "label":
+            return isinstance(value, str) and bool(value.strip()) and (kind != "label" or "/" not in value)
+        case _:
+            return isinstance(value, {"object": dict, "string": str, "bool": bool}[kind])
+
+
+def validate_fields(item, fields: dict, path: str) -> None:
+    if not isinstance(item, dict):
+        raise ValueError(f"{path} must be an object")
+    for key, value in item.items():
+        if key not in fields:
+            near = difflib.get_close_matches(key, fields, n=1, cutoff=0.5)
+            hint = f"Did you mean {near[0]!r}?" if near else f"Available keys: {', '.join(sorted(fields))}"
+            raise ValueError(f"{path}.{key} is unknown. {hint}")
+        if not valid_shape(value, fields[key]):
+            raise ValueError(f"{path}.{key} expects {fields[key]}, got {repr(value)[:120]}")
+
+
+def validate_scenario(steps) -> None:
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("Expected a nonempty JSON array of steps")
+    for i, step in enumerate(steps, 1):
+        path = f"step {i}"
+        if isinstance(step, dict) and "name" in step:
+            path += f" ({str(step['name'])[:64]})"
+        validate_fields(step, STEP_FIELDS, path)
+        if len(POINTER_FIELDS.keys() & step.keys()) > 1:
+            raise ValueError(f"{path} needs one pointer gesture per step")
+        if "name" not in step:
+            raise ValueError(f"{path} needs a name for its screenshot")
+        for field, needs in (("activate", "hint_for"), ("wait_app_timeout", "wait_app")):
+            if field in step and needs not in step:
+                raise ValueError(f"{path}.{field} needs {needs}")
+        validate_fields(step.get("expect", {}), EXPECT_FIELDS, path + ".expect")
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON field {key!r}. Combine the checks in one object.")
+        result[key] = value
+    return result
+
+
+def read_scenario(path: Path) -> list[dict]:
+    steps = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+    validate_scenario(steps)
+    return steps
 
 
 def normalize_overlay(name: str) -> str:
@@ -71,20 +191,95 @@ def resolve_dotted(obj, dotted_path: str):
     return cur
 
 
+def same_json(got, want) -> bool:
+    """JSON true and 1 are distinct, including inside arrays and records."""
+    if isinstance(want, dict):
+        return (isinstance(got, dict) and got.keys() == want.keys()
+                and all(same_json(got[k], value) for k, value in want.items()))
+    if isinstance(want, list):
+        return (isinstance(got, list) and len(got) == len(want)
+                and all(same_json(a, b) for a, b in zip(got, want)))
+    return got == want and isinstance(got, bool) == isinstance(want, bool)
+
+
 def check_dotted_matches(app_state, expected: dict) -> list[str]:
     errs = []
     for path, want in expected.items():
         got = resolve_dotted(app_state, path)
         if got is _MISSING:
-            errs.append(f"app.{path} missing (expected {want!r})")
-        elif got != want:
-            errs.append(f"app.{path}={got!r} != {want!r}")
+            errs.append(f"app.{path} missing (expected {repr(want)[:160]})")
+        elif not same_json(got, want):
+            errs.append(f"app.{path}={repr(got)[:160]} != {repr(want)[:160]}")
     return errs
+
+
+def project_evidence(state: dict, step: dict, args) -> dict:
+    """Retain checked facts without dumping the application or its controls."""
+    expect = step.get("expect", {})
+    paths = set(expect.get("app", {})) | set(step.get("wait_app", {})) | set(args.report_app)
+    names = set(expect.get("regions_in_view", [])) | set(args.report_region)
+    regions = state.get("regions", {})
+    evidence = {
+        "app": {
+            path: value for path in sorted(paths)
+            if (value := resolve_dotted(state.get("app", {}), path)) is not _MISSING
+        },
+        "regions": {name: regions.get(name) for name in sorted(names)},
+        "table_rows": {},
+        "target_bounds": {},
+    }
+    # Keep the command snapshot that a subsequent key actually used.
+    if "local_commands" in expect or state.get("local_commands") is not None:
+        evidence["local_commands"] = state.get("local_commands")
+    if "active_hints" in expect or (args.report_targets and state.get("active_hints")):
+        evidence["active_hints"] = state.get("active_hints", {})
+    if args.report_targets:
+        evidence["visible_targets"] = state.get("visible_targets", [])
+        if "target_bounds" in state:
+            evidence["target_bounds"] = state["target_bounds"]
+    elif "targets_in_view" in expect:
+        bounds = state.get("target_bounds", {})
+        evidence["target_bounds"] = {name: bounds.get(name) for name in expect["targets_in_view"]}
+    if "table_rows" in expect:
+        tables = state.get("table_scroll_status", {})
+        evidence["table_rows"] = {name: tables.get(name, {}).get("total_rows") for name in expect["table_rows"]}
+    return evidence
+
+
+def click_point(location, state):
+    if isinstance(location, str):
+        targets = state.get("target_bounds")
+        if targets is None:
+            raise RuntimeError("Rebuild the app with a Sable version that reports target_bounds")
+        target = targets.get(location)
+        if not target:
+            raise RuntimeError(f"Missing pointer target {location!r}. Visible IDs include {list(targets)[:10]}")
+        if not target["fully_visible"]:
+            raise RuntimeError(f"Clipped pointer target {location!r}. Reveal it first or use [x, y]. {target}")
+        bounds = target["bounds"]
+        location = [int(bounds["x"] + bounds["w"] / 2), int(bounds["y"] + bounds["h"] / 2)]
+    viewport = state["viewport"]
+    if not all(0 <= pos < size for pos, size in zip(location, viewport, strict=True)):
+        raise RuntimeError(f"Pointer at {location} outside viewport {viewport}")
+    return location
+
+
+def pointer_gesture(step, state):
+    """Resolve the entire path before pressing. Report the actual logical coordinates."""
+    kind = next(k for k in POINTER_FIELDS if k in step)
+    value = step[kind]
+    if kind == "drag":
+        return {kind: value, "points": [click_point(p, state) for p in value]}
+    location = value["at"] if kind == "wheel" else value
+    return {kind: value, "point": click_point(location, state)}
 
 
 def send_cmd(sock_path: Path, payload: dict) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(8.0)
+        # ShellControlRequest::timeout budgets one frame per token.
+        # Send the whole sequence so a bad token rejects it before key 1.
+        tokens = len(payload["seq"].split()) if payload["cmd"] == "keys" else 0
+        s.settimeout(8.0 + 0.25 * tokens)
         s.connect(str(sock_path))
         s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
         buf = b""
@@ -143,19 +338,58 @@ def wait_for_socket(sock_path: Path, timeout: float = 12.0) -> None:
     raise RuntimeError(f"timed out waiting for control socket {sock_path}")
 
 
-def wait_for_app_state(sock_path: Path, expected: dict, timeout: float = 8.0) -> dict:
-    deadline = time.time() + timeout
-    last_state = None
-    last_errs = []
+def wait_for_frame(sock_path: Path) -> dict:
+    response = send_cmd(sock_path, {"cmd": "wait_frame"})
+    if not response.get("ok") or "state" not in response:
+        raise RuntimeError(f"Could not observe the completed frame: {response.get('error')}")
+    return response["state"]
+
+
+def wait_for_layout(sock_path: Path, expect: dict, timeout: float = 4.0) -> dict:
+    # A measured control can change on the frame after a resize. Wait for
+    # two agreeing layouts, independently of the expected focus or targets.
+    deadline = time.monotonic() + timeout
+    previous = None
     while True:
-        resp = send_cmd(sock_path, {"cmd": "state"})
-        if not resp.get("ok"):
-            raise RuntimeError(f"wait_app state query failed: {resp}")
-        last_state = resp["state"]
+        state = wait_for_frame(sock_path)
+        layout = tuple(state.get(k) for k in (
+            "viewport", "display_scale", "zoom_percent", "visible_targets", "target_bounds", "focused_id",
+        ))
+        if layout == previous and all(
+            key not in expect or state.get(key) == expect[key] for key in ("viewport", "display_scale", "zoom_percent")
+        ):
+            return state
+        previous = layout
+        if time.monotonic() >= deadline or "viewport" not in state:
+            return state  # Report the actual geometry in the assertion failure.
+
+
+def wait_for_fullscreen(sock_path: Path) -> None:
+    # Wait for the first full-size layout before dispatching any keys.
+    outputs = json.loads(subprocess.check_output(["swaymsg", "-t", "get_outputs", "-r"]))
+    output = next((o for o in outputs if o["name"] == "HEADLESS-1" and o["active"]), None)
+    size = [output["rect"]["width"], output["rect"]["height"]] if output else None
+    state = wait_for_layout(sock_path, {"viewport": size} if size else {})
+    if not size or "viewport" not in state:
+        time.sleep(0.15)  # Older control sockets or a session without HEADLESS-1.
+    elif state["viewport"] != size:
+        raise RuntimeError(f"fullscreen viewport {state['viewport']} did not reach {size}")
+
+
+def wait_for_app_state(sock_path: Path, expected: dict, timeout: float = 8.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        # A reply can land during a frame request, between paint and the
+        # observation. Request the next frame *after* seeing the new model
+        # and check that it still holds before using that layout.
+        last_state = wait_for_frame(sock_path)
         last_errs = check_dotted_matches(last_state.get("app", {}), expected)
         if not last_errs:
-            return last_state
-        if time.time() >= deadline:
+            last_state = wait_for_frame(sock_path)
+            last_errs = check_dotted_matches(last_state.get("app", {}), expected)
+            if not last_errs:
+                return last_state
+        if time.monotonic() >= deadline:
             raise RuntimeError(f"wait_app timed out after {timeout:.1f}s: {last_errs}")
         time.sleep(0.05)
 
@@ -172,7 +406,7 @@ def get_selected_count(state: dict) -> int:
     if "triage_selected" in state:
         return len(state.get("triage_selected", []))
     sc = state.get("selection_counts", {})
-    return int(sc.get("triage", 0))
+    return int(sc["triage"]) if "triage" in sc else sum(int(count) for count in sc.values())
 
 
 def get_split_px(state: dict, legacy_key: str, slot: str) -> float:
@@ -194,6 +428,50 @@ def check_step_assertions(state: dict, expect: dict) -> list[str]:
     if state.get("visible_target_count", 0) > 0 and state.get("focused_bounds") is None:
         errs.append(f"focused target {state.get('focused_id')!r} has focused_bounds=None")
 
+    for mapping in ("local_commands", "active_hints"):
+        if mapping not in expect:
+            continue
+        actual = state.get(mapping, _MISSING)
+        wanted = expect[mapping]
+        if actual is _MISSING:
+            errs.append(f"No {mapping} in observation. Rebuild the application with the current Sable.")
+        elif wanted is None or actual is None:
+            if actual != wanted:
+                errs.append(f"{mapping}={repr(actual)[:160]} != {repr(wanted)[:160]}")
+        else:
+            for key, label in wanted.items():
+                if actual.get(key) != label:
+                    errs.append(f"{mapping}[{key!r}]={actual.get(key)!r} != {label!r}")
+
+    if "focus_in_viewport" in expect:
+        bounds = state.get("focused_bounds")
+        viewport = state.get("viewport")
+        fits = bool(bounds and viewport and (
+            0 <= bounds["x"] < bounds["x"] + bounds["w"] <= viewport[0]
+            and 0 <= bounds["y"] < bounds["y"] + bounds["h"] <= viewport[1]
+        ))
+        if fits != expect["focus_in_viewport"]:
+            errs.append(f"focus_in_viewport={fits} with bounds {bounds} in {viewport}")
+
+    targets = state.get("target_bounds", {})
+    for name in expect.get("targets_in_view", []):
+        target = targets.get(name)
+        if target is None:
+            errs.append(f"missing target {name!r}. Visible IDs include {list(targets)[:10]}")
+        elif not target["fully_visible"]:
+            errs.append(f"target {name!r} has bounds {target['bounds']} outside {target['clip']}")
+
+    regions = state.get("regions", {})
+    for name in expect.get("regions_in_view", []):
+        region = regions.get(name)
+        if region is None:
+            errs.append(f"missing region {name!r}. Use ui.region on the active layer. Available: {sorted(regions)[:8]}")
+        elif not region.get("fully_visible"):
+            errs.append(f"region {name!r} has bounds {region.get('bounds')} outside {region.get('clip')}")
+
+    for key in ("display_scale", "zoom_percent", "viewport", "theme", "mode_badge"):
+        if key in expect and state.get(key) != expect[key]:
+            errs.append(f"{key}={state.get(key)!r} != {expect[key]!r}")
     if "screen" in expect and get_screen(state) != expect["screen"]:
         errs.append(f"screen={get_screen(state)!r} != {expect['screen']!r}")
     if "mode" in expect and state.get("mode_kind") != expect["mode"]:
@@ -208,12 +486,22 @@ def check_step_assertions(state: dict, expect: dict) -> list[str]:
         exp_o = [normalize_overlay(x) for x in expect["overlays"]]
         if got_o != exp_o:
             errs.append(f"overlay_stack={state.get('overlay_stack')!r} != {expect['overlays']!r}")
+    if "range_unmarks" in expect and state.get("range_unmarks") != expect["range_unmarks"]:
+        errs.append(f"range_unmarks={state.get('range_unmarks')!r} != {expect['range_unmarks']!r}")
     if "visual_range" in expect and state.get("visual_range", []) != expect["visual_range"]:
         errs.append(f"visual_range={state.get('visual_range', [])!r} != {expect['visual_range']!r}")
     if "scroll_below_gt" in expect:
         t_scroll = state.get("table_scroll_status", {}).get("triage", {})
         if int(t_scroll.get("remaining_below", 0)) <= expect["scroll_below_gt"]:
             errs.append(f"triage remaining_below={t_scroll.get('remaining_below')} <= {expect['scroll_below_gt']}")
+    for table, count in expect.get("table_rows", {}).items():
+        actual = state.get("table_scroll_status", {}).get(table, {}).get("total_rows")
+        if actual != count:
+            errs.append(f"table_rows.{table}={actual!r} != {count}")
+    for table, count in expect.get("selection_counts", {}).items():
+        actual = state.get("selection_counts", {}).get(table)
+        if actual != count:
+            errs.append(f"selection_counts.{table}={actual!r} != {count}")
     if "selected_count" in expect and get_selected_count(state) != expect["selected_count"]:
         errs.append(
             f"selected_count={get_selected_count(state)} != {expect['selected_count']}"
@@ -263,12 +551,27 @@ def check_step_assertions(state: dict, expect: dict) -> list[str]:
             matched = [t for t in visible if t.startswith(prefix)]
             if matched:
                 errs.append(f"visible_targets unexpectedly included prefix {prefix!r}: {matched[:6]}")
-    if "content_scroll_gt" in expect:
-        clips = state.get("content_scroll", {})
-        for clip_id, min_px in expect["content_scroll_gt"].items():
-            got_px = float(clips.get(clip_id, {}).get("offset_px", 0.0))
-            if got_px <= float(min_px):
-                errs.append(f"content_scroll[{clip_id!r}].offset_px={got_px} <= {min_px}")
+    for axis, start in (("content_scroll", "top"), ("horizontal_scroll", "start")):
+        clips = state.get(axis, {})
+        for clip_id, min_px in expect.get(f"{axis}_gt", {}).items():
+            got = clips.get(clip_id, {}).get("offset_px")
+            if got is None or float(got) <= float(min_px):
+                errs.append(f"{axis}[{clip_id!r}].offset_px={got} expected above {min_px}")
+        for clip_id in expect.get(f"{axis}_absent", []):
+            if clip_id in clips:
+                errs.append(f"{axis}: unexpected scroll area {clip_id!r}")
+        for edge in (start, "end"):
+            key = f"{axis}_at_{edge}"
+            for clip_id in expect.get(key, []):
+                clip = clips.get(clip_id)
+                if not clip:
+                    errs.append(f"{key}: missing scroll area {clip_id!r}")
+                    continue
+                target = 0.0 if edge == start else float(clip["max_offset_px"])
+                if abs(float(clip["offset_px"]) - target) > 1.0:
+                    errs.append(f"{key}: {clip_id!r} offset {clip['offset_px']} expected {target}")
+    if "status_msg" in expect and state["status_msg"] != expect["status_msg"]:
+        errs.append(f"status_msg={state['status_msg']!r} != {expect['status_msg']!r}")
     return errs
 
 
@@ -298,14 +601,31 @@ def parse_env_overrides(entries: list[str]) -> dict[str, str]:
     return env
 
 
+def write_report(out_dir: Path, steps: list[dict]) -> None:
+    """Readers following a long run always see a complete JSON array."""
+    temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out_dir, delete=False)
+    try:
+        with temp:
+            json.dump(steps, temp, indent=2)
+            temp.write("\n")
+        os.replace(temp.name, out_dir / "report.json")
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Drive a sable app in headless Sway with real Window::dispatch_keystroke, screenshots & invariant checks"
     )
-    parser.add_argument("--scenario", help="Path to JSON list of {name, run?, keys?, hint_for?, wait_app?, expect?}")
-    parser.add_argument("--out", help="Output directory for PNG screenshots & report.json")
+    parser.add_argument("--example", help="Sable checkout example name. Sets binary, app ID and scenario unless overridden")
+    parser.add_argument("--check", action="store_true", help="Validate the scenario without starting Sway or running steps")
+    parser.add_argument("--report-app", action="append", default=[], metavar="PATH", help="Also record this dotted app field at every step (repeatable)")
+    parser.add_argument("--report-region", action="append", default=[], metavar="NAME", help="Record a named region at every step, or null when absent (repeatable)")
+    parser.add_argument("--report-targets", action="store_true", help="Include visible control IDs and their measured bounds in report.json")
+    parser.add_argument("--scenario", help="JSON steps with run, click_at, double_click_at, drag, wheel, keys, hint_for or expect")
+    parser.add_argument("--out", help="Output directory for PNGs and report.json, updated after each step")
     parser.add_argument("--bin", dest="bin_path", help="Path to sable application binary to launch directly")
-    parser.add_argument("--app-id", default="sable-demo", help="Wayland app_id to wait for and fullscreen (default sable-demo)")
+    parser.add_argument("--app-id", help="Wayland app_id to wait for and fullscreen (default sable-demo)")
     parser.add_argument("--arg", action="append", default=[], help="Extra argument passed to the app binary (repeatable)")
     parser.add_argument("--env", action="append", default=[], help="Environment variable K=V for the app (repeatable)")
     parser.add_argument("--sock", help="Connect to an already-running --control-sock instance")
@@ -321,18 +641,45 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.sock:
+        if args.check or args.example or args.scenario:
+            parser.error("--sock is interactive. Use --scenario or --example for a batch run.")
         return run_interactive(args)
-    if not args.scenario or not args.out:
-        parser.error("Provide --scenario and --out (or --sock for interactive mode)")
-
+    if args.example:
+        name = args.example
+        if not name.replace("-", "").replace("_", "").isalnum():
+            parser.error("--example expects the Cargo example name, e.g. --example text-input")
+        root = Path(__file__).resolve().parents[1]
+        if not (root / "crates/sable-demo/examples").is_dir():
+            root = Path.cwd()
+        target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
+        args.bin_path = args.bin_path or target / "debug/examples" / name
+        args.app_id = args.app_id or f"sable-{name}"
+        args.scenario = args.scenario or root / f"scripts/{name}-scenario.json"
+    args.app_id = args.app_id or "sable-demo"
+    if not args.scenario:
+        parser.error("Provide --scenario PATH, --example NAME or --sock PATH")
     try:
+        steps = read_scenario(Path(args.scenario))
         proc_env = parse_env_overrides(args.env)
-    except ValueError as err:
-        parser.error(str(err))
+    except (ValueError, OSError) as err:
+        parser.error(f"{args.scenario}: {err}")
+    if args.check:
+        print(f"Validated {len(steps)} steps in {args.scenario}")
+        return 0
+    if not args.out:
+        parser.error("Provide --out DIR for the screenshots and report.json")
+    if args.bin_path and not Path(args.bin_path).is_file():
+        repair = f" Build with cargo build -p sable-demo --example {args.example}." if args.example else ""
+        parser.error(f"Missing binary {args.bin_path}.{repair}")
+    if any(POINTER_FIELDS.keys() & step.keys() for step in steps):
+        import sable_pointer
+        try:
+            display = sable_pointer.private_display()
+        except RuntimeError as error:
+            parser.error(str(error))
 
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    steps = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
 
     subprocess.run(
         ["swaymsg", "output", "HEADLESS-1", "resolution", args.resolution],
@@ -343,6 +690,13 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="sable-drive-") as tmp:
         sock_path = Path(tmp) / "sable.sock"
+        if args.example and os.environ.get("SABLE_HEADLESS_SWAY") == "1" and not any(
+            pair.startswith("SABLE_FEEDBACK_DIR=") for pair in args.env
+        ):
+            # Render the same F8 affordance as the live launcher without touching its queue.
+            notes = Path(tmp) / "notes"
+            notes.mkdir(mode=0o700)
+            proc_env["SABLE_FEEDBACK_DIR"] = str(notes)
         if args.bin_path:
             cmd = [
                 str(Path(args.bin_path).resolve()),
@@ -372,7 +726,10 @@ def main() -> int:
         proc = subprocess.Popen(cmd, env=proc_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report = []
         failed = False
+        current = "startup"
+        saved = 0
         try:
+            write_report(out_dir, report)
             wait_for_window(args.app_id)
             subprocess.run(
                 ["swaymsg", f'[app_id="^{args.app_id}$"] fullscreen enable'],
@@ -381,11 +738,11 @@ def main() -> int:
                 stderr=subprocess.DEVNULL,
             )
             wait_for_socket(sock_path)
-            send_cmd(sock_path, {"cmd": "wait_frame"})
-            time.sleep(0.15)
+            wait_for_fullscreen(sock_path)
 
             for idx, step in enumerate(steps, 1):
                 name = step["name"]
+                current = f"{idx:02d}-{name}"
                 run_argv = step.get("run")
                 keys = step.get("keys", "").strip()
                 hint_for = step.get("hint_for")
@@ -398,6 +755,13 @@ def main() -> int:
                         raise RuntimeError(
                             f"step {name}: run command {run_argv!r} exited with status {r.returncode}"
                         )
+
+                gesture = {}
+                if POINTER_FIELDS.keys() & step.keys():
+                    before = wait_for_frame(sock_path)
+                    pointer = pointer_gesture(step, before)
+                    sable_pointer.perform(display, before["viewport"], pointer)
+                    gesture = {"pointer": pointer}
 
                 resp = None
                 if keys:
@@ -427,48 +791,75 @@ def main() -> int:
                     timeout = float(step.get("wait_app_timeout", 8.0))
                     state = wait_for_app_state(sock_path, wait_app, timeout=timeout)
                 else:
-                    if resp is None:
-                        resp = send_cmd(sock_path, {"cmd": "wait_frame"})
-                    state = resp["state"]
+                    state = wait_for_frame(sock_path) if resp is None else resp["state"]
 
                 time.sleep(0.08)
+                # External input or output changes can invalidate the entire
+                # layout, even when the step only asserts a focused ID.
+                expect = step.get("expect", {})
+                if run_argv is not None or any(
+                    key.startswith(("content_scroll_", "horizontal_scroll_")) or key in (
+                        "viewport", "display_scale", "zoom_percent", "focus_in_viewport", "regions_in_view",
+                        "targets_in_view", "table_rows",
+                    ) for key in expect
+                ):
+                    state = wait_for_layout(sock_path, expect)
                 png_path = out_dir / f"{idx:02d}-{name}.png"
                 subprocess.run(["grim", str(png_path)], check=True)
 
-                expect_errors = check_step_assertions(state, step.get("expect", {}))
+                expect_errors = check_step_assertions(state, expect)
                 if expect_errors:
                     failed = True
 
                 summary = {
+                    **project_evidence(state, step, args),
+                    **gesture,
                     "step": idx,
                     "name": name,
                     "png": str(png_path),
                     "screen": get_screen(state),
                     "mode": state["mode_kind"],
                     "badge": state["mode_badge"],
+                    "mode_badge": state["mode_badge"],
                     "focused_id": state["focused_id"],
                     "focused_bounds": state["focused_bounds"],
                     "gpui_shell_focused": get_focused_ok(state),
                     "bounds_missing_targets": state["bounds_missing_targets"],
                     "overlays": state["overlay_stack"],
                     "selected_count": get_selected_count(state),
+                    "selection_counts": state.get("selection_counts", {}),
+                    "visual_range": state.get("visual_range", []),
                     "aside_width": get_split_px(state, "aside_width", "aside"),
                     "bottom_split_visible": state["bottom_split_visible"],
                     "bottom_split_height": get_split_px(state, "bottom_split_height", "bottom"),
                     "hints_count": len(state["active_hints"]),
+                    "content_scroll": state.get("content_scroll", {}),
+                    "horizontal_scroll": state.get("horizontal_scroll", {}),
+                    "viewport": state.get("viewport"),
+                    "display_scale": state.get("display_scale"),
+                    "zoom_percent": state.get("zoom_percent"),
+                    "theme": state.get("theme"),
                     "invariants_ok": state["invariants_ok"],
                     "expect_errors": expect_errors,
                     "status_msg": state["status_msg"],
                 }
                 report.append(summary)
+                write_report(out_dir, report)
+                saved = len(report)
                 tag = "PASS" if not expect_errors else "FAIL"
                 print(
                     f"[{tag}] {idx:02d}-{name:28s} mode={summary['mode']:10s} "
                     f"focus={summary['focused_id']:22s} overlays={summary['overlays']} "
-                    f"inv={summary['invariants_ok']}"
+                    f"inv={summary['invariants_ok']}",
+                    flush=True,
                 )
                 for e in expect_errors:
-                    print(f"       ERR: {e}")
+                    print(f"       ERR: {e}", flush=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+            # Preserve the steps leading to a failed clipboard check or timeout.
+            print(f"[FAIL] {current}: {err}", file=sys.stderr)
+            print(f"Saved {saved} completed steps in {out_dir / 'report.json'}", file=sys.stderr)
+            failed = True
         finally:
             try:
                 send_cmd(sock_path, {"cmd": "quit"})
@@ -479,7 +870,6 @@ def main() -> int:
             except Exception:
                 proc.terminate()
 
-    (out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 1 if failed else 0
 
 

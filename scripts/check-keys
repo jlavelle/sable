@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Compare the `,` keys of every screen in the examples and the demo.
+
+Without an argument it runs their tests to see every state of each screen. Pass
+a directory that earlier tests filled through SABLE_KEY_LOG to read that.
+"""
+from collections import defaultdict
+from pathlib import Path
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+repo = Path(__file__).resolve().parents[1]
+
+# Labels that start with a shared name but do something else.
+OTHER_ACTIONS = {"Save PDF": "exports a file"}
+
+FRAMEWORK = [
+    (r"\btheme\b", "SPC t t"),
+    (r"^undo\b", "u"),
+    (r"^redo\b", "Ctrl+r"),
+    (r"^(clear|reset)\b.*\b(filters?|search)\b", "SPC s c"),
+]
+
+
+def conflicts(entries):
+    names = {e["shared"]: e for e in entries if "shared" in e}
+    bound = [e for e in entries if "action" in e]
+    problems = set()
+
+    def say(name, first, second):
+        places = sorted((f"`,{e['key']}` on {e['screen']}" for e in (first, second)))
+        problems.add(f"{name} has two keys: {places[0]} and {places[1]}. Give it one.")
+
+    actions = defaultdict(list)
+    for entry in bound:
+        label = " ".join(entry["label"].split())
+        name = label.lower()
+        for shared in names.values():
+            starts = re.match(re.escape(shared["name"].lower()) + r"\b", name)
+            if entry["action"] == shared["shared"] or starts and label not in OTHER_ACTIONS:
+                name = shared["name"]
+                if entry["action"] is None:
+                    problems.add(
+                        f"{name} is `,{shared['key']}` everywhere, but {entry['screen']} binds"
+                        f" {label} to `,{entry['key']}`. Use bind_shared(SharedAction::{shared['shared']}, msg)."
+                    )
+        actions[name].append(entry)
+        for pattern, keys in FRAMEWORK:
+            if re.search(pattern, label, re.I):
+                problems.add(repeats(entry, keys))
+    for name, users in actions.items():
+        # "Finish save" and "Finish save for Basel" are one action.
+        alike = [e for n, found in actions.items() if n.startswith(name + " ") for e in found]
+        for other in users[1:] + alike:
+            if other["key"] != users[0]["key"] and other["label"] not in OTHER_ACTIONS:
+                say(users[0]["label"], users[0], other)
+    runs = defaultdict(list)
+    for entry in entries:
+        if "repeats" in entry:
+            runs[entry["screen"], entry["key"], entry["label"]].append(entry)
+    # A command that repeats the framework in one state may do more in another.
+    problems.update(repeats(r[0], r[0]["repeats"]) for r in runs.values() if all(e["repeats"] for e in r))
+    return sorted(problems)
+
+
+def repeats(entry, keys):
+    return (
+        f"`,{entry['key']}` on {entry['screen']} ({entry['label']}) repeats `{keys}`,"
+        " which works on every screen. Remove it."
+    )
+
+
+def read(directory):
+    lines = (line for path in Path(directory).glob("*.jsonl") for line in path.open())
+    entries = sorted(map(json.loads, lines), key=lambda e: json.dumps(e, sort_keys=True))
+    if not any("action" in e for e in entries):
+        sys.exit(f"No `,` keys were recorded in {directory}.")
+    return entries
+
+
+def record(directory):
+    ran = subprocess.run(
+        ["cargo", "test", "--manifest-path", repo / "Cargo.toml", "-p", "sable-demo", "--lib", "--examples"],
+        env=dict(os.environ, SABLE_KEY_LOG=directory), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    if ran.returncode:
+        reasons = sorted(set(re.findall(r"\[KEYMAP-.*", ran.stdout)))
+        sys.exit("\n".join(reasons) or ran.stdout)
+
+
+def self_test():
+    names = [
+        {"shared": "Wrap", "name": "Wrap long lines", "key": "w"},
+        {"shared": "Save", "name": "Save", "key": "s"},
+    ]
+
+    def bind(screen, key, label, action=None):
+        return {"screen": screen, "key": key, "label": label, "action": action}
+
+    def check(entries, *parts):
+        found = conflicts(names + entries)
+        assert bool(found) == bool(parts), found
+        for part in parts:
+            assert part in "\n".join(found), (part, found)
+
+    wrap = bind("Document", "w", "Wrap long lines", "Wrap")
+    check([wrap, bind("Layout", "s", "Stack or align times")])
+    check([wrap, bind("Layout", "x", "Wrap long lines")], "Document", "Layout", "`,w`", "`,x`")
+    check([bind("Tickets", "d", "Save PDF"), bind("Notes", "s", "Save draft", "Save")])
+    check([bind("Notes", "d", "Save draft")], "`,s`", "`,d`", "bind_shared(SharedAction::Save")
+    check([bind("Tickets", "r", "Retry"), bind("Board", "t", "Retry")], "Tickets", "Board")
+    check(
+        [bind("Actions", "e", "Finish save"), bind("Settings", "x", "Finish save for Basel")],
+        "Actions", "Settings",
+    )
+    check([bind("Board", "a", "Clear all filters")], "`SPC s c`")
+    check([bind("Board", "u", "Undo")], "`u`")
+    run = {"screen": "Colors", "key": "t", "label": "Flip", "repeats": "SPC t t"}
+    check([run], "`,t` on Colors (Flip) repeats `SPC t t`")
+    check([run, dict(run, repeats=None)])
+
+
+self_test()
+if len(sys.argv) > 1:
+    found = conflicts(read(sys.argv[1]))
+else:
+    with tempfile.TemporaryDirectory() as directory:
+        record(directory)
+        found = conflicts(read(directory))
+if found:
+    sys.exit("\n".join(found))
+print("Every action has one key, and no key repeats the framework.")

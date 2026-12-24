@@ -266,6 +266,15 @@ impl Rect2D {
         self.y + self.h
     }
 
+    /// Shared visible area. Edge contact alone has no usable pixels.
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let w = self.right().min(other.right()) - x;
+        let h = self.bottom().min(other.bottom()) - y;
+        (w > 0. && h > 0.).then(|| Self::new(x, y, w, h))
+    }
+
     pub fn badge_anchor(self) -> (f32, f32) {
         (
             self.x + self.w.min(48.0) * 0.5,
@@ -285,6 +294,15 @@ pub enum Dir2D {
 impl Dir2D {
     pub const fn is_horizontal(self) -> bool {
         matches!(self, Self::Left | Self::Right)
+    }
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+        }
     }
 }
 
@@ -840,6 +858,7 @@ pub enum PendingUiChord {
     ScrollOrFoldZ,
     Yank,
     Delete,
+    Retype,
     BracketPrev,
     BracketNext,
     HintVerb,
@@ -854,6 +873,7 @@ impl PendingUiChord {
             Self::ScrollOrFoldZ => "z".into(),
             Self::Yank => "y".into(),
             Self::Delete => "d".into(),
+            Self::Retype => "c".into(),
             Self::BracketPrev => "[".into(),
             Self::BracketNext => "]".into(),
             Self::HintVerb => ";".into(),
@@ -886,7 +906,6 @@ pub enum ModalMode {
     Hint(HintSession<String>),
     Search {
         query: String,
-        backward: bool,
     },
     Command {
         line: String,
@@ -949,10 +968,7 @@ impl ModalMode {
             Self::UiNormal { .. } => "NORMAL",
             Self::UiVisual { .. } => "VISUAL",
             Self::Hint(session) => session.action.badge_label(),
-            Self::Search {
-                backward: false, ..
-            } => "SEARCH /",
-            Self::Search { backward: true, .. } => "SEARCH ?",
+            Self::Search { .. } => "SEARCH /",
             Self::Command { .. } => "COMMAND :",
             Self::Resize { .. } => "RESIZE",
             Self::VimEdit {
@@ -961,7 +977,12 @@ impl ModalMode {
             Self::VimEdit {
                 submode: EmbeddedVimSubmode::Visual,
             } => "VIM·VISUAL",
-            Self::VimEdit { .. } => "VIM·NORMAL",
+            Self::VimEdit {
+                submode: EmbeddedVimSubmode::NormalPending,
+            } => "VIM·PENDING",
+            Self::VimEdit {
+                submode: EmbeddedVimSubmode::Normal,
+            } => "VIM·NORMAL",
             Self::Capture => "CAPTURE",
         }
     }
@@ -1028,7 +1049,7 @@ pub fn hint_verb_entries() -> Vec<WhichKeyEntry> {
             group: false,
         },
         WhichKeyEntry {
-            key: "f".into(),
+            key: "r".into(),
             label: "rapid multi-hint chain (Esc done)".into(),
             group: false,
         },
@@ -1046,7 +1067,7 @@ pub enum ShellCmd {
     WinUp,
     WinRight,
     WinCycle,
-    WinZoom,
+    WinMaximize,
     WinResizeMode,
     WinEqualize,
     WinToggleBottom,
@@ -1060,6 +1081,9 @@ pub enum ShellCmd {
     SearchOpen,
     SearchClear,
     ToggleTheme,
+    ZoomIn,
+    ZoomOut,
+    ZoomNormal,
     UxField,
     UxNav,
     UxHint,
@@ -1076,7 +1100,7 @@ impl ShellCmd {
         Self::WinUp,
         Self::WinRight,
         Self::WinCycle,
-        Self::WinZoom,
+        Self::WinMaximize,
         Self::WinResizeMode,
         Self::WinEqualize,
         Self::WinToggleBottom,
@@ -1090,6 +1114,9 @@ impl ShellCmd {
         Self::SearchOpen,
         Self::SearchClear,
         Self::ToggleTheme,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ZoomNormal,
         Self::UxField,
         Self::UxNav,
         Self::UxHint,
@@ -1106,7 +1133,7 @@ impl ShellCmd {
             Self::WinUp => "win-up",
             Self::WinRight => "win-right",
             Self::WinCycle => "win-cycle",
-            Self::WinZoom => "win-zoom",
+            Self::WinMaximize => "win-maximize",
             Self::WinResizeMode => "win-resize-mode",
             Self::WinEqualize => "win-equalize",
             Self::WinToggleBottom => "win-toggle-bottom",
@@ -1120,6 +1147,9 @@ impl ShellCmd {
             Self::SearchOpen => "search-open",
             Self::SearchClear => "search-clear",
             Self::ToggleTheme => "toggle-theme",
+            Self::ZoomIn => "zoom-in",
+            Self::ZoomOut => "zoom-out",
+            Self::ZoomNormal => "zoom-normal",
             Self::UxField => "ux-field",
             Self::UxNav => "ux-nav",
             Self::UxHint => "ux-hint",
@@ -1132,12 +1162,32 @@ impl ShellCmd {
         Self::ALL.iter().copied().find(|c| c.id() == id)
     }
 
+    /// Commands that change or leave the page. A dialog covering the page
+    /// keeps them out of reach.
+    pub const fn acts_on_page(self) -> bool {
+        !matches!(
+            self,
+            Self::Palette
+                | Self::SearchOpen
+                | Self::ToggleTheme
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomNormal
+                | Self::UxField
+                | Self::UxNav
+                | Self::UxHint
+                | Self::HelpKeys
+        )
+    }
+
     pub const fn is_ux_toggle(self) -> bool {
         matches!(self, Self::UxField | Self::UxNav | Self::UxHint)
     }
 
-    pub const fn leader(self) -> &'static str {
-        match self {
+    /// The keys after Space. The zoom has a key of its own, because it also
+    /// works while typing.
+    pub const fn leader(self) -> Option<&'static str> {
+        Some(match self {
             Self::Palette => "space",
             Self::TabLast => "tab",
             Self::WinLeft => "w h",
@@ -1145,7 +1195,7 @@ impl ShellCmd {
             Self::WinUp => "w k",
             Self::WinRight => "w l",
             Self::WinCycle => "w w",
-            Self::WinZoom => "w m",
+            Self::WinMaximize => "w m",
             Self::WinResizeMode => "w r",
             Self::WinEqualize => "w =",
             Self::WinToggleBottom => "w s",
@@ -1159,11 +1209,22 @@ impl ShellCmd {
             Self::SearchOpen => "s /",
             Self::SearchClear => "s c",
             Self::ToggleTheme => "t t",
+            Self::ZoomIn | Self::ZoomOut | Self::ZoomNormal => return None,
             Self::UxField => "t 1",
             Self::UxNav => "t 2",
             Self::UxHint => "t 3",
             Self::ResumeCapture => "c",
             Self::HelpKeys => "h k",
+        })
+    }
+
+    /// The keys as they are written on screen, such as `SPC w m`.
+    pub fn keys(self) -> String {
+        match self {
+            Self::ZoomIn => "Ctrl++".into(),
+            Self::ZoomOut => "Ctrl+-".into(),
+            Self::ZoomNormal => "Ctrl+0".into(),
+            _ => format!("SPC {}", self.leader().unwrap_or_default()),
         }
     }
 
@@ -1176,7 +1237,7 @@ impl ShellCmd {
             Self::WinUp => "Focus pane up",
             Self::WinRight => "Focus pane right",
             Self::WinCycle => "Cycle next pane",
-            Self::WinZoom => "Toggle zoom main pane",
+            Self::WinMaximize => "Maximize pane",
             Self::WinResizeMode => "Resize splits (</>, h/j/k/l, Tab, =, Esc)",
             Self::WinEqualize => "Equalize H & V splits",
             Self::WinToggleBottom => "Toggle bottom split",
@@ -1188,14 +1249,61 @@ impl ShellCmd {
             Self::ViewNext => "Next screen",
             Self::ViewPrev => "Previous screen",
             Self::SearchOpen => "Search active pane",
-            Self::SearchClear => "Clear search, filters & selection",
+            Self::SearchClear => "Clear search & filters",
             Self::ToggleTheme => "Toggle dark/light theme",
+            Self::ZoomIn => "Zoom in",
+            Self::ZoomOut => "Zoom out",
+            Self::ZoomNormal => "Zoom to 100%",
             Self::UxField => "Cycle Axis 1: Field-Mode",
             Self::UxNav => "Cycle Axis 2: 2D Navigation",
             Self::UxHint => "Cycle Axis 3: Hint f/F/;",
             Self::ResumeCapture => "Resume capture mode",
             Self::HelpKeys => "Open keybinding help (?)",
         }
+    }
+}
+
+/// An action that more than one screen offers. It has one name and one key
+/// in the `,` menu of every screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SharedAction {
+    Wrap,
+    Narrow,
+    Save,
+    Review,
+}
+
+impl SharedAction {
+    pub const ALL: &'static [Self] = &[Self::Wrap, Self::Narrow, Self::Save, Self::Review];
+
+    pub const fn key(self) -> char {
+        match self {
+            Self::Wrap => 'w',
+            Self::Narrow => 'n',
+            Self::Save => 's',
+            Self::Review => 'r',
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wrap => "Wrap long lines",
+            Self::Narrow => "Narrow or widen the text",
+            Self::Save => "Save",
+            Self::Review => "Review",
+        }
+    }
+
+    /// Its key belongs to it even on a screen that does not offer it.
+    pub const fn is_reserved(self) -> bool {
+        matches!(self, Self::Wrap | Self::Narrow)
+    }
+
+    pub fn reserving(key: char) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|action| action.is_reserved() && action.key() == key)
     }
 }
 
@@ -1247,7 +1355,7 @@ pub fn z_chord_entries() -> Vec<WhichKeyEntry> {
 pub fn universal_leader_bindings() -> Vec<BindingSpec> {
     ShellCmd::ALL
         .iter()
-        .map(|cmd| BindingSpec::new(cmd.id(), cmd.label()).leader(cmd.leader()))
+        .filter_map(|cmd| Some(BindingSpec::new(cmd.id(), cmd.label()).leader(cmd.leader()?)))
         .collect()
 }
 
@@ -1258,19 +1366,59 @@ pub fn which_key_for_leader(prefix: &[String]) -> Vec<WhichKeyEntry> {
     leader_entries(&bindings, &refs, &groups)
 }
 
-/// Case-insensitive unified matcher (exact / prefix / substring / subsequence)
-/// returning matched byte indices in `haystack`. Shared across Table `/`, `:filter`,
-/// Ex-command completion, and PickerSpec.
+/// How `/` matches the targets on screen. Text the user can read wins over
+/// a guess, so fuzzy matches count only when no target contains the query.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchMatch {
+    #[default]
+    Contains,
+    Fuzzy,
+}
+
+impl SearchMatch {
+    pub fn for_targets<'a>(targets: impl IntoIterator<Item = &'a str>, query: &str) -> Self {
+        if targets
+            .into_iter()
+            .any(|text| Self::Contains.accepts(text, query))
+        {
+            Self::Contains
+        } else {
+            Self::Fuzzy
+        }
+    }
+
+    /// A fuzzy word must match inside one word. Letters collected across a
+    /// row would offer a target that never mentions the query.
+    pub fn accepts(self, text: &str, query: &str) -> bool {
+        let query = query.trim();
+        if query.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Contains => text.to_lowercase().contains(&query.to_lowercase()),
+            Self::Fuzzy => query.split_whitespace().all(|part| {
+                text.split_whitespace()
+                    .any(|word| sable_match(word, part).is_some())
+            }),
+        }
+    }
+}
+
+/// Case-insensitive unified matcher returning matched byte indices in
+/// `haystack`. Used for Ex-command completion and pickers. A contiguous
+/// match comes first. Otherwise letters can be skipped inside a word, but
+/// each word that contributes must do so from its first letter. `bsl` finds
+/// Basel and `rs` finds Resize splits, while `res` cannot reach Approve
+/// selected. Queries with digits require a contiguous match so a record
+/// number cannot span unrelated values.
 pub fn sable_match(haystack: &str, query: &str) -> Option<Vec<usize>> {
     let q = query;
     if q.is_empty() {
         return Some(Vec::new());
     }
-    let hay_lower: Vec<(usize, char)> = haystack
-        .char_indices()
-        .map(|(i, c)| (i, c.to_ascii_lowercase()))
-        .collect();
-    let q_chars: Vec<char> = q.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let hay_lower: Vec<(usize, char)> =
+        haystack.char_indices().map(|(i, c)| (i, fold(c))).collect();
+    let q_chars: Vec<char> = q.chars().map(fold).collect();
 
     // Prefer contiguous substring match first so highlights & ranking stay crisp
     if q_chars.len() <= hay_lower.len() {
@@ -1281,18 +1429,58 @@ pub fn sable_match(haystack: &str, query: &str) -> Option<Vec<usize>> {
         }
     }
 
-    // Fallback to ordered subsequence match
-    let mut indices = Vec::with_capacity(q_chars.len());
-    let mut qi = 0usize;
-    for &(byte_idx, ch) in &hay_lower {
-        if qi < q_chars.len() && ch == q_chars[qi] {
-            indices.push(byte_idx);
-            qi += 1;
-        }
+    if q_chars.iter().any(|c| c.is_numeric()) {
+        return None;
     }
-    if qi == q_chars.len() {
-        Some(indices)
-    } else {
-        None
+    let mut hits = Vec::with_capacity(q_chars.len());
+    abbreviates(
+        &hay_lower,
+        &q_chars,
+        0,
+        false,
+        &mut hits,
+        &mut HashSet::new(),
+    )
+    .then(|| {
+        hits.reverse();
+        hits
+    })
+}
+
+fn fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+fn abbreviates(
+    text: &[(usize, char)],
+    letters: &[char],
+    at: usize,
+    in_word: bool,
+    hits: &mut Vec<usize>,
+    failed: &mut HashSet<(usize, usize, bool)>,
+) -> bool {
+    let Some(&letter) = letters.first() else {
+        return true;
+    };
+    let Some(&(byte, ch)) = text.get(at) else {
+        return false;
+    };
+    let starts = ch.is_alphanumeric() && (at == 0 || !text[at - 1].1.is_alphanumeric());
+    let in_word = in_word && ch.is_alphanumeric() && !starts;
+    let state = (at, letters.len(), in_word);
+    if failed.contains(&state) {
+        return false;
     }
+    if ch == letter
+        && (starts || in_word || ch.is_whitespace())
+        && abbreviates(text, &letters[1..], at + 1, true, hits, failed)
+    {
+        hits.push(byte);
+        return true;
+    }
+    let found = abbreviates(text, letters, at + 1, in_word, hits, failed);
+    if !found {
+        failed.insert(state);
+    }
+    found
 }

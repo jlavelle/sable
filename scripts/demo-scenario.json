@@ -20,13 +20,13 @@
       "overlays": [
         "ConfirmDeploy"
       ],
-      "focused_id": "dialog:confirm",
+      "focused_id": "confirm:cancel",
       "selected_count": 2
     }
   },
   {
     "name": "confirm-dialog-nav-and-hints",
-    "keys": "h k space k h enter f",
+    "keys": "h k x k h enter f",
     "expect": {
       "overlays": [
         "ConfirmDeploy"
@@ -49,7 +49,7 @@
   },
   {
     "name": "drawer-tabs-and-hints",
-    "keys": "shift-k j f",
+    "keys": "o j f",
     "expect": {
       "overlays": [
         "Drawer"
@@ -79,7 +79,7 @@
   },
   {
     "name": "inline-vim-cell-edit",
-    "keys": "escape c l e shift-a !",
+    "keys": "escape w w e shift-a !",
     "expect": {
       "overlays": [],
       "mode": "VimEdit",
@@ -130,9 +130,19 @@
   },
   {
     "name": "review-capture-mode",
-    "keys": "escape space 4 ctrl-d a",
+    "keys": "escape space 4 ctrl-d",
     "expect": {
       "screen": "Review",
+      "mode": "Capture",
+      "content_scroll_gt": {
+        "review-code": 50
+      }
+    }
+  },
+  {
+    "name": "review-next-starts-at-top",
+    "keys": "a",
+    "expect": {
       "mode": "Capture",
       "app": {
         "review_rated_count": 1,
@@ -144,9 +154,9 @@
       "targets_exclude": [
         "triage:row:"
       ],
-      "content_scroll_gt": {
-        "review-code": 50
-      }
+      "content_scroll_at_top": [
+        "review-code"
+      ]
     }
   }
 ]

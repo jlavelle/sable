@@ -72,7 +72,7 @@
           src = lib.cleanSource self;
           cargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes."vim-engine-rs-0.1.0" = "sha256-21Mg4XXPZzsUEqyc2r+fi0/siBnbtq+cW6vDsmUNSAA=";
+            outputHashes."vim-engine-rs-0.1.0" = "sha256-10pf1uJWTp4j9SCo44SgXkN6ucGz5SAjtrXZHY2dZe0=";
           };
 
           nativeBuildInputs = [
@@ -96,7 +96,7 @@
           '';
 
           meta = {
-            description = "Three-screen reference application for the sable modal GUI framework";
+            description = "Four-screen reference application for the sable modal GUI framework";
             homepage = "https://github.com/jlavelle/sable";
             license = lib.licenses.mit;
             mainProgram = "sable-demo";
@@ -118,6 +118,7 @@
           }
           ''
             install -Dm755 ${./scripts/sable-drive} $out/bin/sable-drive
+            install -Dm644 ${./scripts/sable_pointer.py} $out/bin/sable_pointer.py
             wrapProgram $out/bin/sable-drive --prefix PATH : ${lib.makeBinPath [ pkgs.python3 ]}
           '';
     in
@@ -155,7 +156,7 @@
               (rustToolchain pkgs)
               pkgs.pkg-config
               pkgs.zlib
-              pkgs.python3
+              (pkgs.python3.withPackages (ps: [ ps.pillow ]))
               pkgs.ripgrep
               pkgs.nixfmt
             ]
@@ -163,9 +164,15 @@
             ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.sway
               pkgs.grim
+              pkgs.wl-clipboard
+              pkgs.wtype
             ];
 
-            env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            env = {
+              # Static faces for a reproducible weight and figure comparison.
+              SABLE_EXAMPLE_LATO = "${pkgs.lato}/share/fonts/lato";
+            }
+            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
               LD_LIBRARY_PATH = lib.makeLibraryPath linuxLibs;
             };
           };

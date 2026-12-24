@@ -235,3 +235,69 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn translucent_colors_are_resolved_before_contrast() {
+    let black: Rgba8 = "#000".parse().unwrap();
+    let white: Rgba8 = "#fff".parse().unwrap();
+    assert_eq!(black.contrast_on(white), Some(21.));
+    assert_eq!(black.contrast_on(white.with_alpha(0.5)), None);
+    let half = black.with_alpha(0.5);
+    assert_eq!(half.to_string(), "#00000080");
+    assert_eq!(half.over(white).to_string(), "#7f7f7f");
+    assert_eq!(half.over(white.with_alpha(0.5)).to_string(), "#555555c0");
+    assert_eq!(half.contrast_on(white), half.over(white).contrast_on(white));
+    assert_eq!(black.with_alpha(0.).over(white), white);
+    assert_eq!(white.with_alpha(0.).contrast_on(black), Some(1.));
+}
+
+#[test]
+fn badge_pairs_and_focused_rows_work_in_both_builtin_themes() {
+    use sable_core::yank::SableTone::*;
+    let themes = ThemeSet::builtin();
+    for theme in themes.iter() {
+        let c = &theme.colors;
+        for (name, value) in c.entries() {
+            assert_eq!(value.to_string().parse::<Rgba8>().unwrap(), value, "{name}");
+        }
+        for tone in [Neutral, Accent, Info, Success, Warning, Danger] {
+            let (ink, fill) = c.badge_pair(tone);
+            assert_eq!(fill.a, 255);
+            assert!(
+                ink.contrast_on(fill).unwrap() >= 4.5,
+                "{} {tone:?}",
+                theme.name
+            );
+        }
+        assert!(
+            c.dialog_field().contrast_on(c.overlay).unwrap() >= 1.1,
+            "{}",
+            theme.name
+        );
+        assert!(
+            c.fg_alt.contrast_on(c.overlay).unwrap() >= 4.5,
+            "{}",
+            theme.name
+        );
+        let behind = c.accent.with_alpha(0.08).over(c.bg);
+        for (tint, alpha) in [(c.accent, 0.14), (c.accent, 0.22), (c.danger, 0.22)] {
+            let row = tint.with_alpha(alpha).over(behind);
+            for fg in [c.fg, c.fg_strong] {
+                assert!(
+                    fg.contrast_on(row).unwrap() >= 4.5,
+                    "{} {fg} on {row}",
+                    theme.name
+                );
+            }
+            assert!(
+                c.focus.contrast_on(row).unwrap() >= 3.0,
+                "{} on {row}",
+                theme.name
+            );
+        }
+    }
+    let c = &themes.get("nebula-light").unwrap().colors;
+    let ratio = c.accent.contrast_on(c.surface).unwrap();
+    assert!(ratio < 4.5);
+    assert_eq!(format!("{ratio:.2}"), "4.50");
+}

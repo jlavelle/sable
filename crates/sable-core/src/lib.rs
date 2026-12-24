@@ -7,6 +7,7 @@
 //! - Declarative color themes and their dark/light selection (`ThemeSet`)
 
 pub mod core;
+pub mod history;
 pub mod shell;
 pub mod theme;
 pub mod yank;

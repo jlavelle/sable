@@ -29,9 +29,9 @@ fn main() {
 }
 ```
 
-[skills/sable/SKILL.md](skills/sable/SKILL.md) has a complete one-screen application that `cargo test --doc` compiles, and [crates/sable-demo](crates/sable-demo) is a three-screen reference application.
+Start with the [complete one-screen application](skills/sable/SKILL.md#first-screen), then try [confirming a queued job](skills/sable/references/confirm.md). Run `nix develop -c cargo test -p sable --features testkit --doc` to check the skill's Rust examples. The [reference application](crates/sable-demo) combines four screens.
 
-Run the reference application:
+Run the reference application with Nix.
 
 ```sh
 nix run github:jlavelle/sable
@@ -39,10 +39,11 @@ nix run github:jlavelle/sable
 
 ## Features
 
-- **Modal keyboard grammar**: `h`/`j`/`k`/`l` spatial navigation in two dimensions, `C-h`/`j`/`k`/`l` pane switching, `C-d`/`u`, `C-f`/`b`, `J`/`K`, and `gg`/`G` content scrolling, `f` hints, `V` visual selection, `y` yank, `/` search, `:` Ex commands with completion, declarative Capture mode (`Esc` to Normal, `SPC c` / `:capture` to resume), and a `SPC` leader with which-key popups. Each screen binds its own keys under the `,` local leader.
+- **Modal keyboard grammar**: `h`/`j`/`k`/`l` spatial navigation in two dimensions, `C-h`/`j`/`k`/`l` pane switching, `C-d`/`u`, `C-f`/`b` and `gg`/`G` paging, `H`/`J`/`K`/`L` scrolling around the focus, `{`/`}` between sections, `o` to open, `A-j`/`k` to move an item, `f` hints, `V` visual selection, `y` yank, `/` search, `:` Ex commands with completion, declarative Capture mode (`Esc` to Normal, `SPC c` / `:capture` to resume), and a `SPC` leader with which-key popups. Dialogs answer the same keys as pages. Each screen binds its own keys under the `,` local leader.
+- **[Text selection](doc/interaction.md#copy-displayed-text)** works on read-only text. Drag to select or press `Ctrl+t`, then `f` to jump, `v` to select and `y` to copy. `Esc` backs up one step and `Ctrl+t` returns directly to the original control.
 - **Typed collections**: tables, lists, and pickers of any `ModalItem`, with tables supporting view-only sorting and filtering, multi-row yank in view order, and inline cell editing that sends a message rather than mutating rows.
-- **Overlays**: confirm dialogs, drawers, fuzzy pickers, help, and custom modals on one layer stack that restores focus on close and sends exactly one terminal message.
-- **Vim text fields**: embedded `vim-engine-rs` editing with IME input.
+- **Overlays** share one stack for confirmations, drawers, fuzzy pickers, help and custom dialogs. Closing a layer restores focus. [Programmatic close](doc/interaction.md#test-the-exit-on-the-button) is silent.
+- **[Vim text fields](skills/sable/references/editing.md)** use `vim-engine-rs` with preedit support, multiline wrapping and live previews. Click or activate a field with `f` to type. Tab and Shift+Tab move through a form. Spatial movement keeps navigation active.
 - **Splits**: sidebar, aside, and bottom panes with a keyboard resize mode.
 - **Themes**: declarative JSON themes with builtin dark and light themes. See [doc/themes.md](doc/themes.md).
 - **Testing and automation**: a headless test harness and `verify_app_laws` behind the `testkit` feature, and a Unix-socket control server for driving a running application.
@@ -78,6 +79,9 @@ nix fmt
 
 ## Documentation
 
+- [Design guide](doc/design.md)
+- [Comparing designs and verifying results](doc/review.md)
+- [Live review and feedback](doc/feedback.md)
 - [Documentation index](doc/README.md)
 - [Agent Experience (AX) laws and gates](doc/ax.md)
 - [Reviewing a keyboard workflow](doc/interaction.md)

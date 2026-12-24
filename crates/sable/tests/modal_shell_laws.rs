@@ -59,6 +59,7 @@ enum LawMsg {
     SetTraffic(String),
     TriggerLocalSync,
     OpenConfirm,
+    ReviewSync,
     ToggleOpt,
     ConfirmAccepted,
     OpenCustomModal,
@@ -203,6 +204,20 @@ impl ModalApp for LawTestApp {
                         }),
                     ),
                 );
+            }
+            LawMsg::ReviewSync => {
+                shell.close_overlay(OverlayId::new("confirm:deploy"));
+                shell.push_overlay(
+                    OverlayId::new("confirm:sync"),
+                    OverlaySpec::Confirm(ConfirmSpec::new(
+                        "Sync Selection",
+                        "Confirm sync",
+                        "Confirm Sync",
+                        LawMsg::TriggerLocalSync,
+                        LawMsg::ConfirmDismissed,
+                    )),
+                );
+                shell.focus_control("confirm:cancel");
             }
             LawMsg::ToggleOpt => {
                 self.confirm_opt = !self.confirm_opt;
@@ -409,17 +424,155 @@ fn inline_cell_edit_commits_through_mvu_update() {
     let mut h = ShellTestHarness::new(LawTestApp::default());
     h.keystrokes("/ I T E M - 0 0 1 enter");
     assert_eq!(h.observe().focused_id, "items:row:ITEM-001");
-    h.keystrokes("c l e");
+    h.keystrokes("w w e");
     h.keystrokes("shift-a");
     h.simulate_input("!");
-    h.keystrokes("escape enter");
+    assert_eq!(h.observe().mode_badge, "CELL·INSERT");
+    assert!(h.observe().status_msg.starts_with("Enter done"));
+    h.keystrokes("escape");
+    let obs = h.observe();
+    assert_eq!(obs.mode_badge, "CELL·VIM");
+    assert!(obs.status_msg.contains("Enter"));
+    assert_eq!(obs.app["first_title"], "Service record 001");
+    h.keystrokes("enter");
     h.assert_invariants("after-inline-cell-edit");
     let obs = h.observe();
+    assert_eq!(obs.mode_kind, "UiNormal");
+    assert!(!obs.status_msg.contains("commit"));
     assert_eq!(
         obs.app["first_title"].as_str(),
         Some("Service record 001!"),
         "inline cell edit must commit through MVU on_commit"
     );
+    h.keystrokes("enter");
+    assert_eq!(h.observe().mode_badge, "CELL·INSERT");
+    h.simulate_input("?");
+    h.keystrokes("enter");
+    let obs = h.observe();
+    assert_eq!(obs.mode_kind, "UiNormal");
+    assert_eq!(obs.app["first_title"], "Service record 001!?");
+}
+
+// The same editor can move into the main pane and disappear altogether.
+// Width changes also reorder or replace the table's editable columns.
+#[derive(Default)]
+struct ResponsiveForm {
+    data: LawTestApp,
+    commits: usize,
+}
+
+impl ResponsiveForm {
+    fn note(&self, ui: &mut UiFrame<LawMsg>) -> SableElement {
+        ui.vim_field("note", "Note", &self.data.note, false, LawMsg::UpdateNote)
+    }
+}
+
+impl ModalApp for ResponsiveForm {
+    type Screen = &'static str;
+    type Msg = LawMsg;
+
+    fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+        vec![ScreenSpec {
+            id: "form",
+            slug: "form",
+            title: "Form",
+            has_sidebar: false,
+            default_bottom_open: false,
+        }]
+    }
+    fn default_focus(&self, _: Self::Screen) -> Option<&'static str> {
+        Some("jobs:row:ITEM-001")
+    }
+    fn local_keymap(&self, _: Self::Screen) -> LocalKeymap<Self::Msg> {
+        LocalKeymap::new()
+    }
+    fn update(&mut self, msg: LawMsg, _: &mut ShellCtx<Self::Screen, Self::Msg>) {
+        self.commits += 1;
+        match msg {
+            LawMsg::UpdateNote(value) => self.data.note = value,
+            LawMsg::RenameRow(_, value) => self.data.rows[0].title = value,
+            LawMsg::SetStrategy(value) => self.data.rows[0].status = value,
+            _ => panic!("unexpected activation"),
+        }
+    }
+    fn view(&self, _: Self::Screen, ui: &mut UiFrame<Self::Msg>) -> SableElement {
+        let mut body = vec![];
+        if (600.0..1100.0).contains(&ui.viewport_width()) {
+            body.push(self.note(ui));
+        }
+        let title = TableColumn::new("title", "Title", row_title_cell)
+            .editable(row_title_cell, commit_title);
+        let status = TableColumn::new("status", "Status", row_status_cell)
+            .editable(row_status_cell, |_, val| LawMsg::SetStrategy(val));
+        let width = ui.pane_width();
+        let columns = if width >= 800. {
+            vec![title, status]
+        } else if width >= 600. {
+            vec![status, title]
+        } else {
+            vec![status]
+        };
+        body.push(ui.table(
+            &TableSpec::new("jobs", columns),
+            &self.data.rows[..1],
+            |_| LawMsg::Noop,
+        ));
+        SableElement::fill_stack(body)
+    }
+    fn view_pane(
+        &self,
+        screen: Self::Screen,
+        pane: PaneId,
+        ui: &mut UiFrame<Self::Msg>,
+    ) -> Option<SableElement> {
+        match pane {
+            PaneId::Main => Some(self.view(screen, ui)),
+            PaneId::Inspector if ui.viewport_width() >= 1100. => Some(self.note(ui)),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn moving_an_editor_keeps_the_buffer_and_unmount_delivers_it_once() {
+    let mut h = ShellTestHarness::new(ResponsiveForm::default());
+    h.click_target("note");
+    h.dispatch_key_tokens("end");
+    h.commit_text(" saved");
+    h.resize(720., 660.);
+    assert_eq!(h.observe().active_pane, PaneId::Main);
+    assert_eq!(h.observe().mode_badge, "INSERT");
+    assert_eq!(h.read_app(|a| a.commits), 0);
+    h.compose_text("!", Some(1..1));
+    h.resize(400., 520.);
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    assert_eq!(h.observe().focused_id, "jobs:row:ITEM-001");
+    h.resize(1440., 900.);
+    assert_eq!(
+        h.read_app(|a| (a.data.note.clone(), a.commits)),
+        ("abc saved!".into(), 1)
+    );
+    h.assert_invariants("reappearing field");
+}
+
+#[test]
+fn reorder_preserves_cell_identity_and_a_replacement_column_never_gets_its_draft() {
+    let mut h = ShellTestHarness::with_viewport(ResponsiveForm::default(), 720., 660.);
+    h.dispatch_key_tokens("w w e shift-a");
+    h.commit_text(" saved");
+    h.resize(940., 660.);
+    assert_eq!(h.observe().mode_kind, "VimEdit");
+    assert_eq!(h.read_app(|a| a.commits), 0);
+    h.resize(400., 520.);
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    assert_eq!(h.observe().editing_cell_row, None);
+    h.resize(720., 660.);
+    h.read_app(|a| {
+        assert_eq!(a.data.rows[0].title, "Service record 001 saved");
+        assert_eq!(a.data.rows[0].status, "healthy");
+        assert_eq!(a.commits, 1);
+    });
+    h.assert_invariants("replacement column");
 }
 
 #[test]
@@ -434,6 +587,11 @@ fn ime_simulate_input_reaches_active_vim_field() {
     h.simulate_input("é");
     h.simulate_input("A!");
     h.keystrokes("tab");
+    assert_eq!(h.observe().focused_id, "form:strategy:rolling");
+    assert_eq!(h.observe().app["note"], "abcéA!");
+    h.keystrokes("shift-tab");
+    assert_eq!(h.observe().focused_id, "field:notes");
+    assert_eq!(h.observe().mode_badge, "INSERT");
     // Exit Insert to Vim Normal submode and delete last char ('!') using Normal-mode `x`
     h.keystrokes("escape x enter");
     h.assert_invariants("after-ime-and-normal-x");
@@ -448,12 +606,55 @@ fn ime_simulate_input_reaches_active_vim_field() {
 }
 
 #[test]
+fn the_palette_follows_available_panes_and_matches_one_command_name_at_a_time() {
+    let mut h = ShellTestHarness::with_viewport(ResponsiveForm::default(), 1200., 600.);
+    h.dispatch_key_tokens("space space q u e u e");
+    assert!(!h.has_target("picker:option:win-equalize"));
+    h.dispatch_key_tokens("ctrl-u w i n - e q u a l i z e");
+    assert!(h.has_target("picker:option:win-equalize"));
+    h.dispatch_key_tokens("ctrl-u");
+    assert!(h.has_target("picker:option:win-right"));
+    assert!(h.has_target("picker:option:win-resize-mode"));
+    assert!(!h.has_target("picker:option:win-toggle-bottom"));
+    h.dispatch_key_tokens("i n s p e c t o r enter");
+    assert!(!h.has_target("note"));
+    h.dispatch_key_tokens("space space");
+    assert!(h.has_target("picker:option:win-toggle-aside"));
+    assert!(h.has_target("picker:option:win-equalize"));
+    h.dispatch_key_tokens("escape");
+    h.resize(320., 360.);
+    h.dispatch_key_tokens("space space");
+    assert!(!h.has_target("picker:option:win-right"));
+    assert!(!h.has_target("picker:option:win-resize-mode"));
+    assert!(!h.has_target("picker:option:win-equalize"));
+    assert!(!h.has_target("picker:option:win-toggle-aside"));
+    assert!(!h.has_target("picker:option:win-toggle-bottom"));
+    h.dispatch_key_tokens("escape");
+    h.resize(1200., 600.);
+    h.dispatch_key_tokens("space space i n s p e c t o r enter");
+    assert!(h.has_target("note"));
+    h.dispatch_key_tokens("space space m a x i m i z e enter");
+    assert!(!h.has_target("note"));
+    h.dispatch_key_tokens("space w m");
+    assert!(h.has_target("note"));
+    h.dispatch_key_tokens(": m a x i m i z e enter");
+    assert!(!h.has_target("note"));
+    h.dispatch_key_tokens(": m a x i m i z e enter");
+    assert!(h.has_target("note"));
+    h.assert_invariants("maximize round trip");
+}
+
+#[test]
 fn palette_executes_local_keymap_app_msg() {
     let mut h = ShellTestHarness::new(LawTestApp::default());
     h.assert_invariants("boot");
     h.keystrokes("space space");
     h.assert_invariants("palette-open");
-    h.keystrokes("s y n c enter");
+    // Neither the local shortcut s nor a hidden pane ID completes a name.
+    h.keystrokes("s y n c s enter");
+    assert_eq!(h.observe().overlay_stack, ["palette"]);
+    assert_eq!(h.observe().app["local_sync_count"], 0);
+    h.keystrokes("backspace enter");
     h.assert_invariants("palette-exec");
     let obs = h.observe();
     assert_eq!(
@@ -461,6 +662,166 @@ fn palette_executes_local_keymap_app_msg() {
         Some(1),
         "Command Palette must dispatch LocalKeymap ShellOrAppMsg::App to ModalApp::update"
     );
+}
+
+#[test]
+fn named_screens_in_the_palette_still_answer_to_numbered_commands() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    for (query, screen) in [
+        ("v i e w - 2", "form"),
+        ("s c r e e n space 1", "items"),
+        ("f o r m", "form"),
+    ] {
+        h.dispatch_key_tokens(&format!("space space {query}"));
+        assert!(h.has_target(&format!("picker:option:screen:{screen}")));
+        assert!(!h.has_target("picker:option:view-2"));
+        h.dispatch_key_tokens("enter");
+        assert_eq!(h.observe().screen_id, screen);
+    }
+}
+
+#[test]
+fn an_incoming_confirmation_respects_cancel_and_needs_its_own_press() {
+    for before in ["press", "ctrl-t", "ctrl-t v l"] {
+        let mut h = ShellTestHarness::new(LawTestApp::default());
+        if before == "press" {
+            h.dispatch_app_msg(LawMsg::OpenConfirm);
+            let (x, y) = h.assert_target_visible("confirm:accept").center();
+            h.press_at(x, y);
+            h.dispatch_app_msg(LawMsg::ReviewSync);
+            h.release_at(x, y);
+            h.repeat_click_at(x, y);
+            h.assert_overlay_visible();
+        } else {
+            h.dispatch_key_tokens(before);
+            assert!(h.observe().mode_kind.starts_with("Text"));
+            h.update_shell(|s, cx| {
+                s.dispatch_app_msg(LawMsg::ReviewSync, cx);
+                // The next key can arrive before the first frame is painted.
+                assert_eq!(s.focused_id, "confirm:cancel");
+            });
+            h.run_frame();
+        }
+        assert_eq!(h.observe().focused_id, "confirm:cancel");
+        h.dispatch_key_tokens("enter");
+        h.read_app(|a| {
+            assert_eq!(
+                (a.confirm_count, a.local_sync_count, a.dismiss_count),
+                (0, 0, 1)
+            );
+        });
+        h.dispatch_app_msg(LawMsg::ReviewSync);
+        h.click_target("confirm:accept");
+        h.read_app(|a| assert_eq!((a.local_sync_count, a.dismiss_count), (1, 1)));
+    }
+}
+
+#[test]
+fn finishing_an_interrupted_tag_cannot_arm_the_next_confirmation() {
+    for type_prefix in [false, true] {
+        let mut h = ShellTestHarness::with_viewport(LawTestApp::default(), 700., 560.);
+        h.update_shell(|shell, cx| {
+            shell.push_test_overlay(
+                OverlayId::new("details"),
+                OverlaySpec::Drawer(DrawerSpec {
+                    title: "Track".into(),
+                    tabs: vec![],
+                    active_tab: String::new(),
+                    body_text: Some("Piano and strings".into()),
+                    fields: vec![],
+                    primary_action: Some(("Replace".into(), LawMsg::ConfirmAccepted)),
+                    yank_payload: YankPayload::line("Track"),
+                    on_dismiss: LawMsg::ConfirmDismissed,
+                }),
+                cx,
+            );
+        });
+        h.run_frame();
+        h.dispatch_key_tokens("f");
+        let tag = h.hint_keys_for("drawer:act:primary").unwrap();
+        let (first, last) = tag.split_once(' ').unwrap();
+        assert_eq!(last, "l", "The last letter must also move right");
+        if type_prefix {
+            h.dispatch_key_tokens(first);
+        }
+        h.dispatch_app_msg(LawMsg::ReviewSync);
+        h.dispatch_key_tokens(if type_prefix { last } else { &tag });
+        h.repeat_key(last);
+        assert_eq!(h.observe().focused_id, "confirm:cancel");
+        h.dispatch_key_tokens("enter");
+        h.read_app(|a| {
+            assert_eq!(
+                (a.local_sync_count, a.confirm_count, a.dismiss_count),
+                (0, 0, 1)
+            );
+        });
+        h.resize(320., 360.);
+        h.assert_overlay_visible();
+        for id in ["drawer:close", "drawer:act:primary", "drawer:act:yank"] {
+            h.assert_target_visible(id);
+        }
+        // A new, deliberate movement still reaches the primary action.
+        h.dispatch_app_msg(LawMsg::ReviewSync);
+        h.dispatch_key_tokens("l enter");
+        h.read_app(|a| assert_eq!(a.local_sync_count, 1));
+    }
+}
+
+#[test]
+fn stacked_confirmations_keep_their_own_clicks_and_return_focus() {
+    for accept in [true, false] {
+        let mut h = ShellTestHarness::with_viewport(LawTestApp::default(), 400., 520.);
+        h.dispatch_app_msg(LawMsg::ReviewSync);
+        h.dispatch_app_msg(LawMsg::OpenConfirm);
+        h.click_target(if accept {
+            "confirm:accept"
+        } else {
+            "confirm:cancel"
+        });
+        let obs = h.observe();
+        assert_eq!(obs.overlay_stack, ["confirm:sync"]);
+        assert_eq!(obs.focused_id, "confirm:cancel");
+        h.click_target("confirm:accept");
+        assert!(h.observe().overlay_stack.is_empty());
+        h.read_app(|a| {
+            assert_eq!(a.local_sync_count, 1);
+            assert_eq!(a.confirm_count, usize::from(accept));
+            assert_eq!(a.dismiss_count, usize::from(!accept));
+        });
+    }
+}
+
+#[test]
+fn changing_a_confirmation_retires_both_a_press_and_a_partial_tag() {
+    for by_hint in [false, true] {
+        for target in ["confirm:accept", "confirm:cancel", "auto_rollback"] {
+            let mut h = ShellTestHarness::new(LawTestApp::default());
+            h.dispatch_app_msg(LawMsg::OpenConfirm);
+            let (x, y) = h.assert_target_visible(target).center();
+            if by_hint {
+                h.dispatch_key_tokens("f");
+                let tag = h.hint_keys_for(target).unwrap();
+                let (first, last) = tag.split_once(' ').unwrap();
+                h.dispatch_key_tokens(first);
+                h.dispatch_app_msg(LawMsg::ToggleOpt);
+                h.dispatch_key_tokens(last);
+                assert_eq!(h.observe().mode_kind, "Hint");
+                h.dispatch_key_tokens("escape");
+            } else {
+                h.press_at(x, y);
+                h.dispatch_app_msg(LawMsg::ToggleOpt);
+                h.release_at(x, y);
+                h.repeat_click_at(x, y);
+            }
+            h.read_app(|a| {
+                assert_eq!((a.confirm_count, a.dismiss_count), (0, 0));
+                assert!(a.confirm_opt);
+            });
+            h.assert_overlay_visible();
+            h.click_target("confirm:accept");
+            h.read_app(|a| assert_eq!((a.confirm_count, a.dismiss_count), (1, 0)));
+        }
+    }
 }
 
 #[test]
@@ -487,8 +848,11 @@ fn confirm_space_never_confirms_and_on_dismiss_is_exactly_once() {
         "x inside Confirm must not leak to background selection"
     );
 
-    // Space on confirm:accept must NEVER fire confirm_msg!
+    // Space opens the command menu and Esc returns to the same decision.
     h.keystrokes("j j space");
+    assert_eq!(h.observe().overlay_stack, ["confirm:deploy"]);
+    h.keystrokes("escape");
+    assert_eq!(h.observe().overlay_stack, ["confirm:deploy"]);
     assert_eq!(h.observe().focused_id, "confirm:accept");
     assert_eq!(
         h.observe().app["confirm_count"].as_u64(),
@@ -699,6 +1063,61 @@ fn custom_modal_renders_ui_frame_in_overlay_and_restores_focus_on_esc() {
 }
 
 #[test]
+fn live_modal_reads_the_app_and_all_cancel_paths_dismiss_once() {
+    for exit in ["esc", "button", "enter", "hint", "close"] {
+        let mut h = ShellTestHarness::with_viewport(LawTestApp::default(), 400., 520.);
+        let trigger = h.observe().focused_id;
+        h.update_shell(|shell, cx| {
+            let spec = CustomModalSpec::live(
+                "Filters",
+                LawMsg::CustomModalDismissed,
+                |app: &LawTestApp, ui| {
+                    SableElement::stack(vec![
+                        ui.region(
+                            "count",
+                            SableElement::text(app.custom_action_count.to_string()),
+                        ),
+                        ui.dismiss_button("discard", "Cancel"),
+                    ])
+                },
+            );
+            shell.push_test_overlay(
+                OverlayId::new("filters"),
+                OverlaySpec::CustomModal(spec),
+                cx,
+            );
+        });
+        h.run_frame();
+        assert!(!h.has_target(&trigger));
+        assert!(h.has_target("discard"));
+        assert_eq!(h.region_text("count"), "0");
+        h.dispatch_key_tokens("tab");
+        assert_eq!(h.observe().focused_id, "discard");
+        h.dispatch_app_msg(LawMsg::CustomModalAction);
+        assert_eq!(h.region_text("count"), "1");
+        assert_eq!(h.observe().focused_id, "discard");
+        match exit {
+            "esc" => h.dispatch_key_tokens("escape"),
+            "button" => h.click_target("discard"),
+            "enter" => h.dispatch_key_tokens("enter"),
+            "hint" => {
+                h.dispatch_key_tokens("f");
+                let keys = h.hint_keys_for("discard").unwrap();
+                h.dispatch_key_tokens(&keys);
+            }
+            _ => h.click_target("custom:close"),
+        }
+        let result = h.observe();
+        assert!(result.overlay_stack.is_empty(), "{exit}");
+        assert_eq!(result.app["custom_dismiss_count"], 1, "{exit}");
+        assert_eq!(result.focused_id, trigger, "{exit}");
+        assert!(h.has_target(&trigger));
+        assert!(!h.has_target("discard"));
+        h.assert_invariants(exit);
+    }
+}
+
+#[test]
 fn custom_modal_item_yank_selection_override_executes_on_visual_yank() {
     let mut h = ShellTestHarness::new(LawTestApp::default());
     h.keystrokes("/ I T E M - 0 0 1 enter shift-v j y");
@@ -747,6 +1166,33 @@ fn ex_theme_with_a_name_selects_that_theme() {
     assert_eq!(h.observe().theme, "nebula-light");
     h.keystrokes(": d a r k enter");
     assert_eq!(h.observe().theme, "nebula-dark");
+}
+
+#[test]
+fn enter_uses_the_explicit_completion_even_after_an_exact_command_or_space() {
+    let mut h = ShellTestHarness::with_viewport(LawTestApp::default(), 640., 360.);
+    for (keys, theme) in [
+        (": t h e m e down enter", "nebula-dark"),
+        (": t h e m e up enter", "nebula-light"),
+        (": t h e m e shift-tab enter", "nebula-light"),
+        (": t h e m e space n e b tab enter", "nebula-light"),
+        (": t h e m e space n e b down down enter", "nebula-dark"),
+        (": t h e m e ctrl-n enter", "nebula-dark"),
+        (": t h e m e ctrl-p enter", "nebula-light"),
+        (": t h e m e down down x backspace enter", "nebula-dark"),
+        (": t h e m e enter", "nebula-light"),
+    ] {
+        h.dispatch_key_tokens(keys);
+        let obs = h.observe();
+        assert_eq!(obs.theme, theme, "{keys} yielded {}", obs.status_msg);
+        assert_eq!(obs.mode_kind, "UiNormal");
+    }
+
+    // A prefix of "clear" is a literal search unless navigation accepts a suggestion.
+    h.dispatch_key_tokens(": f i l t e r space c enter");
+    assert_eq!(h.observe().status_msg, "Filtered items by `c`");
+    h.dispatch_key_tokens(": f i l t e r space c tab enter");
+    assert_eq!(h.observe().status_msg, "Cleared :filter on items");
 }
 
 #[test]
@@ -847,6 +1293,8 @@ fn subscription_applies_in_order_closes_on_removal_and_restarts_on_rekey() {
     };
     let mut h = ShellTestHarness::new(app);
     assert_eq!(h.observe().subscriptions, vec!["feed:v1"]);
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    h.run_workers();
 
     let emitter_v1 = emitter_rx
         .recv_timeout(std::time::Duration::from_secs(2))
@@ -981,6 +1429,11 @@ fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
     #[derive(Clone)]
     enum EffMsg {
         OpenNote,
+        FocusNote,
+        FocusOnly,
+        FocusTitle,
+        ShowNote,
+        EnterTitle,
         CloseNote,
         CommitNote(String),
         Noop,
@@ -1014,6 +1467,14 @@ fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
                     ctx.set_bottom_visible(true);
                     ctx.enter_vim_field("note:input");
                 }
+                EffMsg::FocusNote => {
+                    ctx.set_bottom_visible(true);
+                    ctx.focus_control("note:input");
+                }
+                EffMsg::FocusOnly => ctx.focus_control("note:input"),
+                EffMsg::FocusTitle => ctx.focus_control("note:title"),
+                EffMsg::ShowNote => ctx.set_bottom_visible(true),
+                EffMsg::EnterTitle => ctx.enter_vim_field("note:title"),
                 EffMsg::CloseNote => {
                     ctx.set_bottom_visible(false);
                 }
@@ -1025,7 +1486,11 @@ fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
         }
 
         fn view(&self, _: Self::Screen, ui: &mut UiFrame<'_, Self::Msg>) -> SableElement {
-            ui.action_button("main:noop", "Noop", None, EffMsg::Noop)
+            SableElement::stack(vec![
+                ui.action_button("main:noop", "Noop", None, EffMsg::Noop),
+                ui.vim_field("note:title", "Title", "Title", false, |_| EffMsg::Noop),
+                ui.region("destination", SableElement::text(ui.focus_destination())),
+            ])
         }
 
         fn view_pane(
@@ -1054,6 +1519,15 @@ fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
     h.assert_invariants("boot");
     assert!(!h.observe().bottom_split_visible);
 
+    // A closed pane can be opened without visiting it first.
+    h.dispatch_key_tokens("space space b o t t o m");
+    assert!(h.has_target("picker:option:win-toggle-bottom"));
+    assert!(!h.has_target("note:input"));
+    h.dispatch_key_tokens("enter");
+    assert!(h.has_target("note:input"));
+    h.dispatch_key_tokens("space space b o t t o m enter");
+    assert!(!h.observe().bottom_split_visible);
+
     h.update_shell(|s, cx| s.dispatch_app_msg(EffMsg::OpenNote, cx));
     h.run_frame();
     let obs = h.observe();
@@ -1068,10 +1542,37 @@ fn set_bottom_visible_and_lazy_enter_vim_field_mount_and_commit() {
     assert_eq!(h.observe().app["note"].as_str(), Some("saved"));
     h.assert_invariants("after-lazy-vim-commit");
 
+    // A worker can request another mounted editor during composition.
+    h.dispatch_app_msg(EffMsg::OpenNote);
+    h.dispatch_key_tokens("0 shift-r");
+    h.compose_text("Saved", Some(5..5));
+    h.dispatch_app_msg(EffMsg::EnterTitle);
+    assert_eq!(h.observe().focused_id, "note:title");
+    assert_eq!(h.observe().mode_kind, "VimEdit");
+    assert_eq!(h.observe().app["note"], "Saved");
+    h.dispatch_key_tokens("escape");
+    h.assert_invariants("handoff between editors");
+
     h.update_shell(|s, cx| s.dispatch_app_msg(EffMsg::CloseNote, cx));
     h.run_frame();
     assert!(!h.observe().bottom_split_visible);
     h.assert_invariants("after-bottom-closed");
+
+    // An unresolved request expires after one frame, even when another
+    // message later mounts a field with the same ID.
+    h.dispatch_app_msg(EffMsg::FocusOnly);
+    assert_eq!(h.region_text("destination"), "note:title");
+    h.dispatch_app_msg(EffMsg::ShowNote);
+    assert_eq!(h.observe().focused_id, "note:title");
+    h.dispatch_app_msg(EffMsg::CloseNote);
+    h.dispatch_app_msg(EffMsg::FocusNote);
+    assert_eq!(h.observe().focused_id, "note:input");
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    h.dispatch_key_tokens("enter shift-a");
+    h.dispatch_app_msg(EffMsg::FocusTitle);
+    assert_eq!(h.observe().focused_id, "note:input");
+    assert_eq!(h.observe().mode_badge, "INSERT");
+    h.assert_invariants("newly mounted control can receive focus without activation");
 }
 
 #[test]
@@ -1286,6 +1787,12 @@ fn capture_mode_dispatches_scrolls_suspends_rearms_and_passes_app_laws() {
 fn visible_targets_tracks_active_layer_only() {
     let mut h = ShellTestHarness::new(LawTestApp::default());
     let base = h.observe();
+    assert!(base.target_bounds["act:confirm"].fully_visible);
+    assert_eq!(
+        base.target_bounds["act:confirm"].bounds,
+        h.assert_target_visible("act:confirm")
+    );
+    assert!(!base.target_bounds.contains_key("items:row:ITEM-028"));
     assert!(
         base.visible_targets.iter().any(|id| id == "act:confirm"),
         "base layer must list base controls: {:?}",
@@ -1301,6 +1808,8 @@ fn visible_targets_tracks_active_layer_only() {
 
     h.keystrokes(", d");
     let overlay = h.observe();
+    assert!(overlay.target_bounds["confirm:accept"].fully_visible);
+    assert!(!overlay.target_bounds.contains_key("act:confirm"));
     assert!(
         overlay
             .visible_targets
@@ -1422,6 +1931,123 @@ fn in_pane_and_scroll_area_propagate_height_and_unbounded_scroll_fails_invariant
         errs.iter().any(|e| e.contains("[SCROLL-UNBOUNDED]")),
         "expected [SCROLL-UNBOUNDED], got: {errs:?}"
     );
+}
+
+#[test]
+fn read_only_scroll_stops_follow_overflow_in_the_same_pane() {
+    struct Reader;
+    impl ModalApp for Reader {
+        type Screen = SingleScreen;
+        type Msg = ();
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<()> {
+            LocalKeymap::new()
+        }
+        fn update(&mut self, _: (), _: &mut ShellCtx<SingleScreen, ()>) {}
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<'_, ()>) -> SableElement {
+            let title = ui.action_button("start", "Start", None, ());
+            let short = ui.scroll_area("summary", |_| SableElement::text("Summary"));
+            let long = ui.scroll_area("article", |_| {
+                SableElement::stack(
+                    (1..=50)
+                        .map(|i| SableElement::text(i.to_string()))
+                        .collect(),
+                )
+            });
+            let end = ui.action_button("end", "Done", None, ());
+            SableElement::padded_fill(SableElement::fill_stack(vec![title, short, long, end]))
+        }
+    }
+    let mut h = ShellTestHarness::with_viewport(Reader, 820., 520.);
+    let state = h.observe();
+    assert_eq!(state.focused_id, "start");
+    assert_eq!(state.content_scroll["summary"].max_offset_px, 0.);
+    assert!(state.content_scroll["article"].max_offset_px > 0.);
+    assert!(
+        !state
+            .visible_targets
+            .iter()
+            .any(|id| id == "scroll:summary")
+    );
+    h.keystrokes("ctrl-d");
+    assert!(h.observe().content_scroll["article"].offset_px > 0.);
+    assert_eq!(h.observe().focused_id, "start");
+    h.keystrokes("j");
+    assert_eq!(h.observe().focused_id, "scroll:article");
+    h.keystrokes("g g k");
+    assert_eq!(h.observe().focused_id, "start");
+    h.assert_invariants("only the long area takes focus");
+}
+
+#[test]
+fn a_revealed_result_survives_resize_until_the_reader_moves_away() {
+    use SableElement as El;
+    struct Receipt;
+    impl ModalApp for Receipt {
+        type Screen = SingleScreen;
+        type Msg = ();
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<()> {
+            LocalKeymap::new()
+        }
+        fn update(&mut self, _: (), ctx: &mut ShellCtx<SingleScreen, ()>) {
+            ctx.reveal_region("receipt", ScrollAlign::Top);
+        }
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<'_, ()>) -> El {
+            let action = ui.action_button("save", "Save", None, ());
+            let report = ui.scroll_area("report", |ui| {
+                let mut rows = (0..22)
+                    .map(|_| El::text("A paragraph about where the exported image will appear."))
+                    .collect::<Vec<_>>();
+                rows.push(ui.region("receipt", El::text("Saved for the team")));
+                El::stack(rows)
+            });
+            El::padded_fill(El::fill_stack(vec![action, report]))
+        }
+    }
+
+    let mut h = ShellTestHarness::with_viewport(Receipt, 760., 760.);
+    h.dispatch_key_tokens("enter");
+    for (width, height) in [
+        (760., 760.),
+        (400., 540.),
+        (400., 520.),
+        (760., 760.),
+        (400., 400.),
+    ] {
+        h.resize(width, height);
+        h.assert_region_visible("receipt");
+        assert_eq!(h.observe().focused_id, "save");
+    }
+    h.scroll_at(100., 230., 0., 2000.);
+    assert!(!h.observe().regions["receipt"].fully_visible);
+    h.resize(400., 390.);
+    assert_eq!(h.observe().content_scroll["report"].offset_px, 0.);
+    h.dispatch_key_tokens("enter");
+    h.assert_region_visible("receipt");
+    h.dispatch_key_tokens("g g");
+    h.resize(380., 360.);
+    assert!(!h.observe().regions["receipt"].fully_visible);
+    h.assert_invariants("reading above the receipt");
+
+    // A deferred reflow from Save can still be queued when one key arrives.
+    // A second key would mask the bug by cancelling the resurrected reveal.
+    for (key, expected) in [("j", "scroll:report"), ("l", "save")] {
+        let mut h = ShellTestHarness::with_viewport(Receipt, 400., 540.);
+        h.click_target("save");
+        h.assert_region_visible("receipt");
+        let offset = h.observe().content_scroll["report"].offset_px;
+        h.dispatch_key_tokens(key);
+        assert_eq!(h.observe().focused_id, expected);
+        h.resize(400., 520.);
+        assert_eq!(h.observe().content_scroll["report"].offset_px, offset);
+        assert!(!h.observe().regions["receipt"].fully_visible);
+        h.assert_invariants("one key ends the reveal");
+    }
 }
 
 #[test]
@@ -1676,11 +2302,14 @@ fn capture_scroll_hint_and_keys_follow_live_overflow() {
     let mut h = ShellTestHarness::new(Review(Body::Short));
     let short = h.observe();
     assert_eq!(short.content_scroll["body"].max_offset_px, 0.0);
+    assert!(!short.visible_targets.iter().any(|id| id == "scroll:body"));
+    assert_eq!(short.active_pane, PaneId::Toolbar);
     assert_eq!(short.capture.unwrap().scroll_target, None);
-    assert!(!short.status_msg.contains("f hints"));
+    assert!(!short.status_msg.contains("f jump"));
     h.dispatch_key_tokens("t");
     let tall = h.observe();
     assert!(tall.content_scroll["body"].max_offset_px > 100.0);
+    assert!(tall.visible_targets.iter().any(|id| id == "scroll:body"));
     assert_eq!(tall.capture.unwrap().scroll_target.as_deref(), Some("body"));
     for (key, down) in [
         ("shift-j", true),
@@ -1710,9 +2339,199 @@ fn capture_scroll_hint_and_keys_follow_live_overflow() {
     assert_eq!(h.observe().capture.unwrap().scroll_target, None);
     h.dispatch_key_tokens("escape");
     assert_eq!(h.observe().mode_kind, "UiNormal");
-    assert!(h.observe().status_msg.contains("f hints"));
+    assert!(h.observe().status_msg.contains("f jump"));
     h.dispatch_key_tokens("space c");
     assert_eq!(h.observe().mode_kind, "Capture");
-    assert!(!h.observe().status_msg.contains("f hints"));
+    assert!(!h.observe().status_msg.contains("f jump"));
     h.assert_invariants("short capture resumed");
+}
+
+#[test]
+fn text_toggle_respects_pending_chords_and_editor_input() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 2 enter");
+    h.dispatch_key_tokens("f7 shift-t t");
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    h.dispatch_key_tokens("ctrl-t");
+    assert_eq!(h.observe().mode_kind, "TextCursor");
+    h.dispatch_key_tokens("f7 shift-t t");
+    assert_eq!(h.observe().mode_kind, "TextCursor");
+    h.dispatch_key_tokens("ctrl-t z t");
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    assert_eq!(h.observe().focused_id, "items:row:ITEM-002");
+    h.dispatch_key_tokens("space t t");
+    assert_eq!(h.observe().theme, "nebula-light");
+    h.dispatch_key_tokens("g t");
+    assert_eq!(h.observe().focused_id, "field:notes");
+    h.dispatch_key_tokens("shift-a t escape enter");
+    assert_eq!(h.observe().app["note"], "abct");
+    h.assert_invariants("text key in the editor");
+}
+
+#[test]
+fn a_visual_yank_in_read_only_text_can_be_put_in_an_editable_field() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.keystrokes("/ I T E M - 0 0 2 enter");
+    h.dispatch_key_tokens("ctrl-t v e y");
+    assert_eq!(h.clipboard_text().as_deref(), Some("ITEM"));
+    assert_eq!(h.observe().mode_kind, "TextCursor");
+    h.dispatch_key_tokens("escape space 2");
+    assert_eq!(h.observe().focused_id, "field:notes");
+    h.dispatch_key_tokens("e $ p enter");
+    assert_eq!(h.observe().app["note"], "abcITEM");
+    h.assert_invariants("text to field through the shared Vim register");
+}
+
+#[test]
+fn reading_table_cells_preserves_row_navigation_and_selection() {
+    let mut h = ShellTestHarness::with_viewport(LawTestApp::default(), 800., 500.);
+    h.keystrokes("/ I T E M - 0 0 2 enter");
+    let id = h.observe().focused_id;
+    assert_eq!(id, "items:row:ITEM-002");
+    h.dispatch_key_tokens("ctrl-t y");
+    assert_eq!(h.clipboard_text().as_deref(), Some("ITEM-002"));
+    assert_eq!(h.observe().mode_kind, "TextCursor");
+    h.dispatch_key_tokens("escape w w ctrl-t y");
+    assert_eq!(h.clipboard_text().as_deref(), Some("Service record 002"));
+    h.dispatch_key_tokens("escape escape ctrl-t v j $ y");
+    assert_eq!(
+        h.clipboard_text().as_deref(),
+        Some("ITEM-002\tService record 002\thealthy\nITEM-003")
+    );
+    h.dispatch_key_tokens("shift-g");
+    assert_eq!(h.observe().mode_kind, "TextCursor");
+    h.assert_invariants("last cell in the table");
+    h.dispatch_key_tokens("y");
+    assert_eq!(h.clipboard_text().as_deref(), Some("failing"));
+    assert_eq!(h.observe().mode_kind, "TextCursor");
+    h.assert_invariants("yanking the last cell keeps it in view");
+    h.dispatch_key_tokens("ctrl-t");
+    assert_eq!(h.observe().mode_kind, "UiNormal");
+    assert_eq!(h.observe().focused_id, id);
+    h.assert_invariants("row restored after reading");
+    h.dispatch_key_tokens("v j");
+    assert_eq!(h.observe().mode_kind, "UiVisual");
+    h.dispatch_key_tokens("y");
+    assert_eq!(
+        h.clipboard_text().as_deref(),
+        Some("BATCH:ITEM-002,ITEM-003")
+    );
+}
+
+#[test]
+fn an_incoming_confirmation_preserves_the_edit_it_interrupts() {
+    let mut h = ShellTestHarness::new(LawTestApp::default());
+    h.dispatch_app_msg(LawMsg::OpenCustomModal);
+    h.assert_target_visible("custom:note");
+    h.click_target("custom:note");
+    assert_eq!(h.observe().focused_id, "custom:note");
+    assert_eq!(h.observe().mode_badge, "INSERT");
+    h.commit_text("Draft");
+    assert_eq!(h.observe().mode_badge, "INSERT");
+    h.dispatch_app_msg(LawMsg::OpenConfirm);
+    assert_eq!(h.observe().focused_id, "confirm:accept");
+    // The rest of the sentence cannot answer the question.
+    h.dispatch_key_tokens("enter");
+    assert_eq!(h.observe().focused_id, "confirm:accept");
+    h.advance_time(std::time::Duration::from_secs(1));
+    h.dispatch_key_tokens("escape");
+    assert_eq!(h.observe().focused_id, "custom:note");
+    assert_eq!(h.observe().app["note"], "Draft");
+}
+
+#[test]
+fn pointer_and_keyboard_both_act_on_the_topmost_dialog() {
+    use SableElement as El;
+    for click in [true, false] {
+        let mut h = ShellTestHarness::with_viewport(LawTestApp::default(), 760., 760.);
+        h.update_shell(|s, cx| {
+            s.push_test_overlay(
+                OverlayId::new("options"),
+                OverlaySpec::CustomModal(CustomModalSpec::new(
+                    "Options",
+                    LawMsg::CustomModalDismissed,
+                    |ui| {
+                        let mut rows = vec![
+                            ui.region("result", El::text("First draft")),
+                            ui.action_button("deploy", "Review", None, LawMsg::OpenConfirm),
+                        ];
+                        for i in 0..8 {
+                            rows.push(ui.action_button(
+                                format!("edit-{i}"),
+                                "Edit",
+                                None,
+                                LawMsg::CustomModalAction,
+                            ));
+                        }
+                        El::stack(rows)
+                    },
+                )),
+                cx,
+            );
+        });
+        h.run_frame();
+        h.assert_region_visible("result");
+        h.click_target("deploy");
+        assert_eq!(h.observe().overlay_stack, ["options", "confirm:deploy"]);
+        assert!(h.observe().regions.is_empty());
+        h.assert_target_visible("confirm:accept");
+        if click {
+            h.click_target("confirm:accept");
+        } else {
+            h.dispatch_key_tokens("enter");
+        }
+        let obs = h.observe();
+        assert_eq!(obs.app["custom_action_count"], 0);
+        assert_eq!(obs.app["confirm_count"], 1);
+        assert_eq!(obs.overlay_stack, ["options"]);
+        assert_eq!(obs.focused_id, "deploy");
+        assert_eq!(h.region_text("result"), "First draft");
+    }
+}
+
+#[test]
+fn replacing_a_dense_grid_cannot_turn_a_hint_into_a_normal_command() {
+    struct Grid(bool);
+    impl ModalApp for Grid {
+        type Screen = SingleScreen;
+        type Msg = bool;
+        fn screens(&self) -> Vec<ScreenSpec<SingleScreen>> {
+            single_screen_spec()
+        }
+        fn local_keymap(&self, _: SingleScreen) -> LocalKeymap<bool> {
+            LocalKeymap::new()
+        }
+        fn update(&mut self, page: bool, _: &mut ShellCtx<SingleScreen, bool>) {
+            self.0 = page;
+        }
+        fn view(&self, _: SingleScreen, ui: &mut UiFrame<bool>) -> SableElement {
+            let controls = (0..81)
+                .map(|i| {
+                    ui.action_button(
+                        format!("{}-{i}", self.0),
+                        format!("Item {i}"),
+                        None,
+                        !self.0,
+                    )
+                })
+                .collect();
+            SableElement::grid(9, controls)
+        }
+    }
+    let mut h = ShellTestHarness::new(Grid(false));
+    h.dispatch_key_tokens("f");
+    let hints = h.observe().active_hints;
+    assert!(hints.len() > 81);
+    assert!(hints.values().any(|key| key == "ff"));
+    h.dispatch_app_msg(true);
+    // The previous labels occupy every two-letter prefix. Silently
+    // returning to Normal would let a leftover f start another hint.
+    h.dispatch_key_tokens("f f");
+    assert_eq!(h.observe().mode_kind, "Hint");
+    assert!(h.observe().active_hints.is_empty());
+    assert!(h.observe().status_msg.contains("Esc"));
+    h.dispatch_key_tokens("escape f");
+    let label = h.hint_keys_for("true-0").unwrap();
+    h.dispatch_key_tokens(&label);
+    assert!(!h.read_app(|app| app.0));
 }

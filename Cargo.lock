@@ -4654,6 +4654,10 @@ dependencies = [
  "sable-core",
  "serde",
  "serde_json",
+ "unicode-bidi",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "unicode-width",
  "vim-engine-rs",
 ]
 
@@ -5645,7 +5649,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vim-engine-rs"
 version = "0.1.0"
-source = "git+https://github.com/jlavelle/vim-engine-rs?rev=d8aec31b11b3a72e7cab4d398f0a97c59804bb0f#d8aec31b11b3a72e7cab4d398f0a97c59804bb0f"
+source = "git+https://github.com/jlavelle/vim-engine-rs?rev=70c835bd452fae29f35fb6ca504c45ad2919f752#70c835bd452fae29f35fb6ca504c45ad2919f752"
 dependencies = [
  "indexmap",
  "regex",

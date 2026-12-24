@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Fails when the framework draws or reads a size without its scale.
+
+Sizes go through `px`, `stroke` and `logical` in `crates/sable/src/scale.rs`,
+so that zoom reaches all of them. The exceptions are window sizes, which the
+zoom must not change.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "crates/sable/src"
+
+RAW = [
+    (re.compile(r"\bgpui::px\(|\bPixels::from\(|\bPixels\(\d|\brems\("), "Use scale::px."),
+    (re.compile(r"\bf32::from\("), "Use scale::logical."),
+    (re.compile(r"\.as_f32\(\)"), "Use scale::logical."),
+    (
+        re.compile(
+            r"\.(?:border|rounded|gap|text|size|inset|top|right|bottom|left|[wh]|[mp][xytrbl]?"
+            r"|(?:min|max)_[wh])(?:_[xytrbl]{1,2})?_(?:[1-9]\d*(?:p5)?|0p5|px|xs|sm|base|md|lg|[23]?xl)\(\)"
+        ),
+        "Pass scale::px to the plain method.",
+    ),
+]
+IMPORT = re.compile(r"use gpui::(?:\{[^;]*?\bpx\b[^;]*\}|px);")
+ALLOWED = {
+    "scale.rs": re.compile(r""),
+    "theme.rs": re.compile(r"let channel = "),
+    "modal_shell.rs": re.compile(r"opts\.width_px"),
+    "testkit.rs": re.compile(r"with_size\(|size\(gpui::px\(width"),
+}
+
+
+def problems(name, text):
+    allowed = ALLOWED.get(name)
+    for match in IMPORT.finditer(text):
+        yield text.count("\n", 0, match.start()) + 1, "Import px from crate::scale."
+    for number, line in enumerate(text.splitlines(), 1):
+        if allowed and allowed.search(line):
+            continue
+        for pattern, fix in RAW:
+            if pattern.search(line):
+                yield number, fix
+
+
+def self_test():
+    for line in [
+        "div().w(gpui::px(12.))",
+        "div().border_1()",
+        "div().gap_x_2()",
+        "let x = f32::from(event.position.x);",
+        "use gpui::{div, px};",
+        "use gpui::px;",
+    ]:
+        assert list(problems("primitives.rs", line)), line
+    for line in ["div().w(px(12.)).w_full().inset_0().flex_1()", "use gpui::{div, point};"]:
+        assert not list(problems("primitives.rs", line)), line
+
+
+self_test()
+found = [
+    f"{path.relative_to(ROOT)}:{number}: {fix}"
+    for path in sorted(SOURCE.rglob("*.rs"))
+    for number, fix in problems(path.name, path.read_text())
+]
+if found:
+    print("\n".join(found), file=sys.stderr)
+    print("FAIL: these sizes ignore the zoom", file=sys.stderr)
+    sys.exit(1)
+print("PASS: every size in the framework follows the zoom")
