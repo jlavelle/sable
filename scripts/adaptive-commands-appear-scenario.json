@@ -1,0 +1,10 @@
+[
+  {"name": "no-share-in-more", "keys": "l l l enter / s h a r e", "expect": {"overlays": ["menu:more"], "mode": "Search", "targets_exclude": ["share"], "status_msg": "No match"}},
+  {"name": "appears", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"mode": "Search", "focused_id": "share", "focus_in_viewport": true, "viewport": [640, 360], "targets_in_view": ["share"], "status_msg": "1 match"}},
+  {"name": "action", "keys": "enter enter", "expect": {"overlays": ["share-trip"], "app": {"prints": 0, "copies": 0}}},
+  {"name": "return", "keys": "escape", "expect": {"focused_id": "share"}},
+  {"name": "narrow", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"], "expect": {"targets_exclude": ["refund"], "viewport": [320, 360]}},
+  {"name": "missing", "keys": "/ r e f u n d", "expect": {"mode": "Search", "status_msg": "In More · Refund ticket"}},
+  {"name": "visible", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"mode": "Search", "focused_id": "refund", "focus_in_viewport": true, "viewport": [640, 360], "targets_in_view": ["refund"], "status_msg": "1 match"}},
+  {"name": "refund", "keys": "enter enter", "expect": {"focused_id": "cancel", "overlays": ["refund-ticket"], "app": {"prints": 0, "copies": 0, "refunded": false}}}
+]

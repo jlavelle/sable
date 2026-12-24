@@ -1,0 +1,6 @@
+[
+  {"name": "open", "keys": ", r / p u b", "expect": {"focused_id": "publish", "mode": "Search", "overlays": ["review"]}},
+  {"name": "missing", "keys": "z", "expect": {"mode": "Search", "overlays": ["review"], "app": {"publications": 0}}},
+  {"name": "safe", "keys": "enter", "expect": {"focused_id": "cancel", "overlays": ["review"], "app": {"publications": 0}}},
+  {"name": "dismiss", "keys": "enter", "expect": {"overlays": [], "app": {"publications": 0}}}
+]

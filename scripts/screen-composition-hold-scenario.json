@@ -1,0 +1,8 @@
+[
+  {"name": "normal", "keys": "e", "expect": {"focused_id": "message"}},
+  {"name": "insert", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 140 -P i -s 1050 -p i -s 120"], "expect": {"mode_badge": "INSERT"}},
+  {"name": "check", "keys": "escape escape", "expect": {"app": {"original": true, "characters": 95}}},
+  {"name": "append", "keys": "e", "expect": {"focused_id": "message"}},
+  {"name": "hold", "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 140 -P a -s 1050 -p a -s 120"], "expect": {"mode_badge": "INSERT"}},
+  {"name": "type", "keys": "a escape escape", "expect": {"app": {"original": false, "characters": 96}}}
+]

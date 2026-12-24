@@ -1,0 +1,140 @@
+[
+  {
+    "name": "open",
+    "keys": ", a",
+    "expect": {"focused_id":"keywords","focus_in_viewport":true,"overlays":["advanced"],"app":{"filters.active":false},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset","keys","train:ic61","bags","books"]}
+  },
+  {
+    "name": "rightmost",
+    "click_at": "keys",
+    "expect": {"focused_id":"keys","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.options":"Keys"}}
+  },
+  {
+    "name": "reset",
+    "click_at": "reset",
+    "expect": {"focused_id":"reset","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.active":false}}
+  },
+  {
+    "name": "bad-time",
+    "click_at": "from",
+    "keys": "0 8 : 6 2",
+    "expect": {"focused_id":"from","focus_in_viewport":true,"overlays":["advanced"],"app":{"filters.active":false},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"],"mode":"VimEdit","mode_badge":"INSERT"}
+  },
+  {
+    "name": "repair",
+    "double_click_at": "apply",
+    "expect": {"focused_id":"from","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.error":"from","filters.active":false},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"],"mode_badge":"VIM·NORMAL"}
+  },
+  {
+    "name": "correct",
+    "keys": "0 shift-c 0 8 : 2 6 tab",
+    "expect": {"focused_id":"to","mode_badge":"INSERT","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.error":null},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"]}
+  },
+  {
+    "name": "through",
+    "keys": "0 8 : 5 2 tab",
+    "expect": {"focused_id":"has-draft","mode":"UiNormal","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.options":"08:26–08:52","filters.active":false},"regions_in_view":["matches"]}
+  },
+  {
+    "name": "back-to-time",
+    "keys": "shift-tab",
+    "expect": {"focused_id":"to","mode_badge":"INSERT","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.options":"08:26–08:52","filters.active":false}}
+  },
+  {
+    "name": "spatial-navigation",
+    "keys": "escape escape",
+    "expect": {"focused_id":"to","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.error":null},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"]}
+  },
+  {
+    "name": "copy-staged",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf old | wl-copy; wtype -s 120 -M ctrl -k c -m ctrl -s 150; timeout 2 wl-paste --no-newline | cmp - <(printf %s '08:52')"],
+    "expect": {"focused_id":"to","mode":"UiNormal","overlays":["advanced"],"app":{"filters.active":false,"staged.options":"08:26–08:52"}}
+  },
+  {
+    "name": "inclusive",
+    "keys": "j x j",
+    "expect": {"focused_id":"apply","focus_in_viewport":true,"overlays":["advanced"],"app":{"filters.active":false,"visible":[185,184,183,182,181,180],"staged.options":"08:26–08:52  ·  Has draft"},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"]}
+  },
+  {
+    "name": "applied",
+    "keys": "enter",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"visible":[184,182],"filters.active":true},"targets_in_view":["clear","report:184","report:182"]}
+  },
+  {
+    "name": "reset-staged",
+    "keys": ", a",
+    "expect": {"focused_id":"keywords","focus_in_viewport":true,"overlays":["advanced"],"app":{"visible":[184,182],"filters.active":true},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"]}
+  },
+  {
+    "name": "preview-all",
+    "click_at": "reset",
+    "expect": {"focused_id":"reset","focus_in_viewport":true,"overlays":["advanced"],"app":{"visible":[184,182],"filters.active":true,"staged.active":false},"regions_in_view":["matches"],"targets_in_view":["from","to","cancel","apply","reset"]}
+  },
+  {
+    "name": "cancel",
+    "click_at": "cancel",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"visible":[184,182],"filters.active":true}}
+  },
+  {
+    "name": "palette",
+    "keys": "space space c l e a r",
+    "expect": {"focused_id":"picker:input","overlays":["palette"],"app":{"open":184,"visible":[184,182],"filters.active":true},"targets_in_view":["picker:option:search-clear"]}
+  },
+  {
+    "name": "clear",
+    "keys": "enter",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"filters.active":false,"visible":[185,184,183,182,181,180]}}
+  },
+  {
+    "name": "scroll",
+    "keys": "j j j j j j",
+    "expect": {"focused_id":"report:180","focus_in_viewport":true,"overlays":[],"app":{"open":184},"targets_in_view":["report:180"]}
+  },
+  {
+    "name": "park-last",
+    "keys": ", a",
+    "expect": {"focused_id":"keywords","focus_in_viewport":true,"overlays":["advanced"],"app":{"open":184}}
+  },
+  {
+    "name": "wide",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "1440x900"],
+    "expect": {"viewport":[1440,900],"focused_id":"keywords","overlays":["advanced"],"targets_in_view":["custom:close","cancel","apply"]}
+  },
+  {
+    "name": "narrow",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"],
+    "expect": {"viewport":[320,360],"focused_id":"keywords","overlays":["advanced"],"targets_in_view":["custom:close","cancel","apply"]}
+  },
+  {
+    "name": "return-to-last",
+    "keys": "escape",
+    "expect": {"focused_id":"report:180","focus_in_viewport":true,"overlays":[],"app":{"open":184},"targets_in_view":["report:180"]}
+  },
+  {
+    "name": "filter",
+    "click_at": "filter",
+    "keys": "1",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"open":184},"mode":"VimEdit","mode_badge":"INSERT","targets_in_view":["report:180"]}
+  },
+  {
+    "name": "choose",
+    "click_at": "report:180",
+    "expect": {"focused_id":"detail:180:reply","focus_in_viewport":true,"overlays":[],"app":{"open":180,"filters.has_text":true},"targets_in_view":["detail:180:back","detail:180:reply"]}
+  },
+  {
+    "name": "focus-reports",
+    "hint_for": "detail:180:back",
+    "activate": false,
+    "expect": {"focused_id":"detail:180:back","focus_in_viewport":true,"app":{"open":180},"targets_exclude":["report:"]}
+  },
+  {
+    "name": "show-list",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x520"],
+    "expect": {"viewport":[640,520],"focused_id":"detail:180:reply","focus_in_viewport":true,"app":{"open":180},"targets_in_view":["filter","detail:180:reply"],"targets_exclude":["detail:180:back"]}
+  },
+  {
+    "name": "jump-to-report",
+    "hint_for": "report:182",
+    "expect": {"focused_id":"detail:182:reply","focus_in_viewport":true,"app":{"open":182},"targets_exclude":["detail:182:back"]}
+  }
+]

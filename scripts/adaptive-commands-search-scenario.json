@@ -1,0 +1,13 @@
+[
+  {"name": "start", "click_at": "more", "expect": {"overlays": ["menu:more"], "focused_id": "print"}},
+  {"name": "search", "keys": "/ p r i n t", "expect": {"mode": "Search", "app": {"prints": 0}}},
+  {"name": "wider", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"overlays": [], "mode": "Search", "focused_id": "print", "viewport": [640, 360], "targets_in_view": ["print"]}},
+  {"name": "accept", "keys": "enter", "expect": {"app": {"prints": 0}, "focused_id": "print"}},
+  {"name": "job", "double_click_at": "print", "expect": {"app": {"prints": 1}}},
+  {"name": "narrow", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"], "expect": {"focused_id": "more", "viewport": [320, 360], "targets_in_view": ["more"]}},
+  {"name": "confirm", "keys": "enter j j enter", "expect": {"focused_id": "cancel", "overlays": ["refund-ticket"]}},
+  {"name": "wide", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"focused_id": "cancel", "app": {"prints": 1}, "viewport": [640, 360], "targets_in_view": ["cancel"]}},
+  {"name": "return", "keys": "escape", "expect": {"focused_id": "refund", "app": {"refunded": false, "prints": 1}}},
+  {"name": "repeat", "keys": "enter", "expect": {"focused_id": "cancel", "overlays": ["refund-ticket"], "app": {"refunded": false, "prints": 1}}},
+  {"name": "finish", "click_at": "cancel", "expect": {"focused_id": "refund", "app": {"refunded": false, "prints": 1}}}
+]

@@ -1,0 +1,12 @@
+[
+  {"name": "ticket", "expect": {"focused_id": "show", "overlays": [], "focus_in_viewport": true, "app": {"prints": 0, "copies": 0, "reminder": false, "refunded": false}, "regions_in_view": ["trip", "receipt"], "targets_in_view": ["show", "pdf", "nav:screen:adaptive-commands", "nav:btn:palette", "nav:btn:theme", "nav:btn:help"]}},
+  {"name": "pass", "keys": "enter", "expect": {"focused_id": "done", "overlays": ["pass"], "focus_in_viewport": true, "app": {"prints": 0, "copies": 0, "reminder": false, "refunded": false}}},
+  {"name": "back", "keys": "escape", "expect": {"focused_id": "show", "overlays": [], "focus_in_viewport": true, "app": {"prints": 0, "copies": 0, "reminder": false, "refunded": false}, "regions_in_view": ["trip", "receipt"]}},
+  {"name": "find", "keys": "space space p r i n t", "expect": {"overlays": ["palette"], "app": {"prints": 0, "copies": 0, "reminder": false, "refunded": false}}},
+  {"name": "print", "keys": "enter", "expect": {"focused_id": "show", "overlays": [], "focus_in_viewport": true, "app": {"prints": 1, "copies": 0, "reminder": false, "refunded": false}, "regions_in_view": ["trip", "receipt"]}},
+  {"name": "reminder", "keys": ", a", "expect": {"focused_id": "show", "overlays": [], "focus_in_viewport": true, "app": {"prints": 1, "copies": 0, "reminder": true, "refunded": false}, "regions_in_view": ["trip", "receipt"]}},
+  {"name": "review", "keys": ", r", "expect": {"focused_id": "cancel", "overlays": ["refund-ticket"], "focus_in_viewport": true, "app": {"prints": 1, "copies": 0, "reminder": true, "refunded": false}}},
+  {"name": "keep", "click_at": "cancel", "expect": {"focused_id": "show", "overlays": [], "focus_in_viewport": true, "app": {"prints": 1, "copies": 0, "reminder": true, "refunded": false}, "regions_in_view": ["trip", "receipt"]}},
+  {"name": "refund", "keys": ", r l enter", "expect": {"focused_id": "reset", "overlays": [], "focus_in_viewport": true, "app": {"prints": 1, "copies": 0, "reminder": false, "refunded": true}, "regions_in_view": ["trip", "receipt"], "targets_exclude": ["print", "show", "more"]}},
+  {"name": "reset", "click_at": "reset", "expect": {"focused_id": "show", "overlays": [], "focus_in_viewport": true, "app": {"prints": 0, "copies": 0, "reminder": false, "refunded": false}, "regions_in_view": ["trip", "receipt"]}}
+]

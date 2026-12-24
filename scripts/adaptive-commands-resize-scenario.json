@@ -1,0 +1,15 @@
+[
+  {"name": "compact", "expect": {"focus_in_viewport": true, "focused_id": "show", "overlays": [], "app": {"prints": 0, "copies": 0, "refunded": false}, "targets_in_view": ["pdf", "share", "more"], "targets_exclude": ["print", "reminder", "refund"]}},
+  {"name": "more", "click_at": "more", "expect": {"focus_in_viewport": true, "focused_id": "print", "overlays": ["menu:more"], "app": {"prints": 0, "copies": 0, "refunded": false}, "targets_in_view": ["print", "reminder", "refund"]}},
+  {"name": "escape", "keys": "escape", "expect": {"focus_in_viewport": true, "focused_id": "more", "overlays": [], "app": {"prints": 0, "copies": 0, "refunded": false}, "targets_in_view": ["more"]}},
+  {"name": "reopen", "keys": "enter", "expect": {"focus_in_viewport": true, "focused_id": "print", "overlays": ["menu:more"], "app": {"prints": 0, "copies": 0, "refunded": false}, "targets_in_view": ["print", "reminder", "refund"]}},
+  {"name": "fit", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"focus_in_viewport": true, "focused_id": "print", "overlays": [], "app": {"prints": 0, "copies": 0, "refunded": false}, "targets_in_view": ["print", "reminder", "refund"], "targets_exclude": ["more"], "viewport": [640, 360]}},
+  {"name": "print", "keys": "enter", "expect": {"focus_in_viewport": true, "focused_id": "print", "overlays": [], "app": {"prints": 1, "copies": 0, "refunded": false}, "targets_in_view": ["print", "reminder", "refund"]}},
+  {"name": "shrink", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"], "expect": {"focus_in_viewport": true, "focused_id": "more", "overlays": [], "app": {"prints": 1, "copies": 0, "refunded": false}, "targets_in_view": ["more"], "viewport": [320, 360]}},
+  {"name": "menu", "keys": "enter", "expect": {"focus_in_viewport": true, "focused_id": "print", "overlays": ["menu:more"], "app": {"prints": 1, "copies": 0, "refunded": false}, "targets_in_view": ["print", "reminder", "refund"]}},
+  {"name": "click", "click_at": "print", "expect": {"focus_in_viewport": true, "focused_id": "more", "overlays": [], "app": {"prints": 2, "copies": 0, "refunded": false}, "targets_in_view": ["more"]}},
+  {"name": "focus-refund", "keys": "enter j j", "expect": {"focus_in_viewport": true, "focused_id": "refund", "overlays": ["menu:more"], "app": {"prints": 2, "copies": 0, "refunded": false}, "targets_in_view": ["print", "reminder", "refund"]}},
+  {"name": "wider", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "400x520"], "expect": {"focus_in_viewport": true, "focused_id": "refund", "overlays": ["menu:more"], "app": {"prints": 2, "copies": 0, "refunded": false}, "targets_in_view": ["reminder", "refund"], "viewport": [400, 520]}},
+  {"name": "review", "keys": "enter", "expect": {"focus_in_viewport": true, "focused_id": "cancel", "overlays": ["refund-ticket"], "app": {"prints": 2, "copies": 0, "refunded": false}, "targets_in_view": ["cancel", "confirm"]}},
+  {"name": "back", "keys": "escape", "expect": {"focus_in_viewport": true, "focused_id": "more", "overlays": [], "app": {"prints": 2, "copies": 0, "refunded": false}, "targets_in_view": ["more", "print"]}}
+]

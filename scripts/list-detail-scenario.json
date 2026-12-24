@@ -1,0 +1,96 @@
+[
+  {
+    "name": "browse",
+    "expect": {"focused_id":"report:185","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[185,184,183,182,181,180],"drafts":[184,182],"pending":false},"targets_in_view":["report:185","report:184","advanced","filter","scope:active","scope:closed"],"regions_in_view":["filters"]}
+  },
+  {
+    "name": "arrival",
+    "keys": ", i",
+    "expect": {"focused_id":"report:185","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[185,184,183,182,181,180],"pending":true},"targets_in_view":["new","report:185"]}
+  },
+  {
+    "name": "refresh",
+    "keys": ", l",
+    "expect": {"focused_id":"report:185","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[186,185,184,183,182,181,180],"pending":false},"targets_in_view":["report:186","report:185"]}
+  },
+  {
+    "name": "other-backpack",
+    "keys": "enter",
+    "expect": {"focused_id":"detail:185:reply","focus_in_viewport":true,"overlays":[],"app":{"open":185,"drafts":[184,182]},"regions_in_view":["report-title","actions"],"targets_exclude":["detail:185:send","detail:185:copy"]}
+  },
+  {
+    "name": "draft",
+    "keys": "i d e s k space 2 escape escape j",
+    "expect": {"focused_id":"detail:185:send","focus_in_viewport":true,"overlays":[],"app":{"open":185,"drafts":[185,184,182],"deliveries":[]},"targets_in_view":["detail:185:copy","detail:185:reply"]}
+  },
+  {
+    "name": "resume",
+    "keys": ", b j enter",
+    "expect": {"focused_id":"detail:184:reply","focus_in_viewport":true,"overlays":[],"app":{"open":184,"drafts":[185,184,182]},"targets_in_view":["detail:184:copy","detail:184:send"]}
+  },
+  {
+    "name": "filter",
+    "keys": ", b k k k i e l i escape escape",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[185],"filters.has_text":true},"targets_in_view":["clear","report:185"],"targets_exclude":["report:184"]}
+  },
+  {
+    "name": "advanced",
+    "keys": "space s c , a",
+    "expect": {"focused_id":"keywords","focus_in_viewport":true,"overlays":["advanced"],"app":{"open":184,"visible":[186,185,184,183,182,181,180],"filters.active":false,"staged.active":false},"targets_in_view":["train:any","train:ic108","keys","to","apply"],"regions_in_view":["matches"]}
+  },
+  {
+    "name": "bags",
+    "click_at": "bags",
+    "expect": {"focused_id":"bags","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.options":"Bags","filters.active":false}}
+  },
+  {
+    "name": "train",
+    "click_at": "train:ic108",
+    "expect": {"focused_id":"train:ic108","focus_in_viewport":true,"overlays":["advanced"],"app":{"staged.options":"Bags  ·  IC 108"}}
+  },
+  {
+    "name": "preview",
+    "click_at": "has-draft",
+    "expect": {"focused_id":"has-draft","focus_in_viewport":true,"overlays":["advanced"],"app":{"visible":[186,185,184,183,182,181,180],"staged.options":"Bags  ·  IC 108  ·  Has draft"},"regions_in_view":["matches"],"targets_in_view":["apply","cancel","reset"]}
+  },
+  {
+    "name": "apply",
+    "keys": "j enter",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[184],"filters.active":true,"staged":null},"targets_in_view":["report:184","clear"]}
+  },
+  {
+    "name": "empty",
+    "keys": "i e l i escape escape",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[],"filters.has_text":true},"regions_in_view":["empty"],"targets_in_view":["clear"]}
+  },
+  {
+    "name": "clear",
+    "click_at": "clear",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[186,185,184,183,182,181,180],"filters.active":false}}
+  },
+  {
+    "name": "review",
+    "keys": ", d , r",
+    "expect": {"focused_id":"confirm:accept","focus_in_viewport":true,"overlays":["send:184"],"app":{"open":184,"deliveries":[]},"targets_in_view":["confirm:accept","confirm:cancel"]}
+  },
+  {
+    "name": "closed",
+    "keys": "escape , c",
+    "expect": {"focused_id":"detail:184:copy","focus_in_viewport":true,"overlays":[],"app":{"open":184,"closed":true,"visible":[186,185,183,182,181,180],"deliveries":[],"drafts":[185,184,182]},"targets_exclude":["detail:184:reply","detail:184:send"],"regions_in_view":["actions","report-title"]}
+  },
+  {
+    "name": "back",
+    "keys": ", b",
+    "expect": {"focused_id":"filter","focus_in_viewport":true,"overlays":[],"app":{"open":184,"closed":true},"targets_in_view":["scope:closed"]}
+  },
+  {
+    "name": "archive",
+    "click_at": "scope:closed",
+    "expect": {"focused_id":"scope:closed","focus_in_viewport":true,"overlays":[],"app":{"open":184,"closed_list":true,"visible":[184]},"targets_in_view":["report:184"]}
+  },
+  {
+    "name": "retained",
+    "click_at": "report:184",
+    "expect": {"focused_id":"detail:184:copy","focus_in_viewport":true,"overlays":[],"app":{"closed":true,"deliveries":[]},"targets_exclude":["detail:184:send","detail:184:reply"]}
+  }
+]

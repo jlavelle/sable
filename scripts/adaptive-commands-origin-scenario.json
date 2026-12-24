@@ -1,0 +1,12 @@
+[
+  {"name": "from-refund", "keys": "l l l enter j j / p r i n t", "expect": {"mode": "Search", "focused_id": "print", "app": {"copies": 0, "prints": 0, "refunded": false, "reminder": false}}},
+  {"name": "partial", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "400x360"], "expect": {"mode": "Search", "focused_id": "print", "overlays": [], "viewport": [400, 360], "targets_in_view": ["print"]}},
+  {"name": "wide", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"mode": "Search", "focused_id": "print", "overlays": [], "viewport": [640, 360], "targets_in_view": ["print"]}},
+  {"name": "origin", "keys": "escape", "expect": {"focused_id": "refund", "app": {"copies": 0, "prints": 0, "refunded": false, "reminder": false}}},
+  {"name": "shrink", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"], "expect": {"focused_id": "more", "viewport": [320, 360], "targets_in_view": ["more"]}},
+  {"name": "search", "keys": "enter / f", "expect": {"mode": "Search", "focused_id": "refund"}},
+  {"name": "more-hits", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"mode": "Search", "focused_id": "refund", "viewport": [640, 360], "targets_in_view": ["refund"]}},
+  {"name": "accept", "keys": "enter", "expect": {"focused_id": "refund", "app": {"copies": 0, "prints": 0, "refunded": false, "reminder": false}}},
+  {"name": "check", "keys": "enter", "expect": {"overlays": ["refund-ticket"], "focused_id": "cancel", "app": {"copies": 0, "prints": 0, "refunded": false, "reminder": false}}},
+  {"name": "cancel", "keys": "escape", "expect": {"overlays": [], "focused_id": "refund", "app": {"copies": 0, "prints": 0, "refunded": false, "reminder": false}}}
+]

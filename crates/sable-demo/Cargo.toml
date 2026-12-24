@@ -17,6 +17,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 sable = { workspace = true, features = ["testkit"] }
 
 [lints]

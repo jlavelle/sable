@@ -15,13 +15,16 @@ root = scripts.parent
 gallery = runpy.run_path(str(scripts / "example-gallery"))
 
 # Extra replays run in both appearances unless they change the display scale.
-small = {"text-input"}
+small = {"screen-composition", "adaptive-commands", "text-input", "list-detail"}
 extra = {
     "typography": {"1440x900": ["focus"], "400x520": ["pointer"], "1000x700": ["text"]},
     "document": {"400x520": ["reflow"]},
     "choices": {"400x520": ["pointer"]},
     "text-input": {"320x360": ["tab"], "400x520": ["paste"]},
     "settings": {"320x360": ["entry"], "400x520": ["worker"], "580x360": ["input"]},
+    "list-detail": {"320x360": ["search"], "400x520": ["worker"]},
+    "screen-composition": {"320x360": ["resize", "proof", "hold", "search"]},
+    "adaptive-commands": {"320x360": ["resize", "search", "origin", "appear"]},
 }
 
 

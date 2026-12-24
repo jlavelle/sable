@@ -58,6 +58,21 @@ examples = {
         ("late-failure", "Find the failure", "Basel’s save failed. Its reminder stays at 07:13. Focus stays in Zürich’s minutes field."),
         ("late-success", "Check the retry", "Basel is now set for 07:08. Zürich still uses Work phone. Travel phone is a draft."),
     ]),
+    "list-detail": ("Whose draft survives a new arrival, a filter and a closure?", [
+        ("refresh", "Follow Eli’s report", "House keys arrived at the top. Enter still opens Eli’s backpack. Maya’s draft stays open."),
+        ("preview", "Find Maya’s draft", "Bags on IC 108 with a draft narrows the search to one report. Apply changes the list."),
+        ("retained", "Recover a closed draft", "Maya’s reply can still be copied from Closed. There’s no Send action."),
+    ]),
+    "screen-composition": ("Which boarding deadline will passengers see?", [
+        ("notice", "Find the change", "Read the boarding deadline for IC 108. Look for revision details next to the editor or behind Details."),
+        ("proof", "Check the deadline", "The draft ends in 07:15. Read it in full. Enter cancels the review."),
+        ("publish", "Check the display", "Saving kept the draft private. After publishing, the display says to board by 07:15."),
+    ]),
+    "adaptive-commands": ("Can I find the same command as the ticket gets narrower?", [
+        ("ticket", "Find Print", "Compare the ticket at two widths. More appears only when some commands need it."),
+        ("find", "Search by name", "Print is available in the command palette at every width."),
+        ("keep", "Keep the ticket", "After cancelling the refund, check the reminder and the number of prints."),
+    ]),
 }
 
 

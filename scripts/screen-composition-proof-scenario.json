@@ -1,0 +1,12 @@
+[
+  {"name": "long", "keys": "e shift-g shift-a enter enter enter enter enter enter enter enter enter enter enter enter enter enter t a i l", "expect": {"mode_badge": "INSERT"}},
+  {"name": "review", "click_at": "review", "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "focused_id": "cancel", "targets_include": ["scroll:proof"]}},
+  {"name": "read", "keys": "k j", "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "focused_id": "scroll:proof", "content_scroll_gt": {"proof": 2}}},
+  {"name": "end", "keys": "end", "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "content_scroll_at_end": ["proof"]}},
+  {"name": "wider", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "targets_include": ["scroll:proof"], "viewport": [640, 360], "content_scroll_at_end": ["proof"]}},
+  {"name": "narrow", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "320x360"], "expect": {"content_scroll_at_end": ["proof"], "targets_in_view": ["cancel", "publish"], "viewport": [320, 360], "app": {"publications": 0}}},
+  {"name": "last", "keys": "shift-g", "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "content_scroll_at_end": ["proof"]}},
+  {"name": "first", "keys": "home tab", "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "focused_id": "cancel", "content_scroll_at_top": ["proof"]}},
+  {"name": "decision", "keys": "tab", "expect": {"overlays": ["review"], "targets_in_view": ["cancel", "publish"], "focus_in_viewport": true, "app": {"publications": 0}, "focused_id": "publish"}},
+  {"name": "cancel", "click_at": "cancel", "expect": {"focused_id": "review", "overlays": [], "app": {"characters": 113, "original": false, "publications": 0}}}
+]

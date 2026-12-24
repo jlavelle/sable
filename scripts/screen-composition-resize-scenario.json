@@ -1,0 +1,10 @@
+[
+  {"name": "start", "expect": {"focus_in_viewport": true, "regions_in_view": ["subject", "change", "guidance"], "targets_in_view": ["details", "message"]}},
+  {"name": "editing", "keys": "e l l i x", "expect": {"mode_badge": "INSERT"}},
+  {"name": "wider", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "600x450"], "expect": {"focus_in_viewport": true, "regions_in_view": ["subject", "change", "guidance", "revision"], "targets_in_view": ["message", "save", "review"], "targets_exclude": ["details"], "mode_badge": "INSERT", "viewport": [600, 450]}},
+  {"name": "narrower", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "599x450"], "expect": {"focus_in_viewport": true, "regions_in_view": ["subject", "change", "guidance"], "targets_in_view": ["details"], "mode_badge": "INSERT", "viewport": [599, 450]}},
+  {"name": "details", "click_at": "details", "expect": {"overlays": ["details"], "app": {"characters": 96}, "focused_id": "back", "regions_in_view": ["revision"]}},
+  {"name": "widen", "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "640x360"], "expect": {"overlays": ["details"], "targets_in_view": ["back"], "viewport": [640, 360]}},
+  {"name": "return", "keys": "escape", "expect": {"focus_in_viewport": true, "regions_in_view": ["subject", "change", "guidance"], "targets_in_view": ["message", "save", "review"], "targets_exclude": ["details"], "focused_id": "message", "app": {"characters": 96}}},
+  {"name": "finish", "keys": "e x escape , s", "expect": {"focus_in_viewport": true, "regions_in_view": ["subject", "change", "guidance"], "targets_in_view": ["message", "save", "review"], "app": {"characters": 95, "original": true, "saved": true}}}
+]

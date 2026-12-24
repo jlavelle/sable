@@ -4675,6 +4675,8 @@ dependencies = [
 name = "sable-demo"
 version = "0.1.0"
 dependencies = [
+ "icu_normalizer",
+ "icu_properties",
  "sable",
  "serde",
  "serde_json",

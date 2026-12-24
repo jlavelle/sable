@@ -13,6 +13,9 @@ Each [Cargo example](../crates/sable-demo/examples/) runs independently. Start w
 | Can I correct the time and keep my message? | [Text input](#text-input) |
 | Where will the reminder arrive? | [Choices](#choices) |
 | Which reminder changed while I edited the other trip? | [Settings](#settings) |
+| Whose reply am I editing after a refresh or a search? | [List and detail](#list-and-detail) |
+| What stays visible while I edit and review a notice? | [Screen composition](#screen-composition) |
+| Can I still find Print after a resize? | [Adaptive commands](#adaptive-commands) |
 
 Run `nix develop -c ./scripts/sable-example screen-composition` for a tab on Sway or `nix develop -c cargo run -p sable-demo --example screen-composition` for a standalone window. Use the file name without `.rs`. Each tab uses its own sample data. No tab sends notifications or writes to a service.
 
@@ -198,6 +201,39 @@ Clear the minutes. An error replaces the time in the preview. The delivery detai
 To review a particular reminder, open it, focus a field and press F8 then Enter in the tab. The [feedback note](feedback.md#leave-a-note) stays with that trip even when the other one finishes saving.
 
 The [model](../crates/sable-demo/examples/settings/model.rs) keeps each draft, pending attempt and undo history separate. The [view](../crates/sable-demo/examples/settings/view.rs) uses the same [minute validation](../crates/sable-demo/examples/support/minutes.rs) and [phone choices](../crates/sable-demo/examples/support/delivery.rs) as the smaller examples. See the [review and replays](settings-review.md) and [authoring guide](../skills/sable/references/settings.md).
+
+## List and detail
+
+The [lost property inbox](../crates/sable-demo/examples/list-detail.rs) opens with two reports called **Black backpack**. Enter will open Eli’s #185. The draft on screen belongs to Maya’s #184.
+
+With both columns visible, use `h/l` between aligned controls or `f` and a row’s label to open it. Below 640 logical pixels, **Reports** brings back the hidden list. The button below the list returns to the open report. At any width, `,b` focuses the open report’s row or Filter if that row is hidden.
+
+1. Press `,i` to receive House keys. Use `,l` to add the report and keep your place. Enter still opens Eli. Try **Show 1 new** or `,g` to focus the arrival instead. Enter opens it.
+2. In a reply, press `i`, type and press Esc twice. Press `,b` and choose Maya’s backpack. Each draft stays with its owner. `,d` returns to the open report.
+3. **Filter** narrows the rows as you type. Try `eli` while Maya is open. Use **Clear** or `Space s c` to clear all filters. In Normal mode `,a` opens **Advanced**. Combine **Bags**, **IC 108** and **Has draft**. Check the count, then apply. Reopen, reset and cancel. The applied choices survive.
+4. With Maya open, `,r` reviews the recipient and reply. Esc cancels. Use **Events** or `,t` to schedule a closure and open the review again. After six seconds the review closes. Find the draft in **Closed** and copy it. All replies and changes are local to this run.
+
+### How the filters combine
+
+[Search](../crates/sable-demo/examples/list-detail/search.rs) looks for every word in the report number, time, name, title, train and description. Words may occur in different fields. The private reply is excluded. Multiple selected item types match **any** of them. No type restriction applies when all switches are off. The train, text, time and draft conditions must **all** match. From and To are optional inclusive station times on one day, in `HH:MM`. On a fresh run click **From**, type `08:26`, Tab, type `08:52`, then Tab to **Has draft**. Press Space to include it. Shift+Tab returns to **To** in Insert.
+
+The Active and Closed counts share the applied filters. Advanced previews the current scope. **Reset** affects the proposal. **Apply filters** commits it and **Cancel** discards it. A zero count is valid. An invalid time offers **Fix time** in the same button position.
+
+See the [review and replays](list-detail-review.md), [adaptive layout](../skills/sable/references/list-detail.md) and [live dialog](../skills/sable/references/dialogs.md).
+
+## Screen composition
+
+In the [passenger notice](../crates/sable-demo/examples/screen-composition.rs), IC 108 has moved from platform 4 to 8. The deadline needs correcting. Keep the subject, change, text and decision in view. At 600 logical pixels the revision sits alongside the work. Below that width, open **Details** and return to the editor.
+
+1. From the focused message, press Enter, then `G $ h r 5` and Esc. The last sentence should end with **07:15.** Try resizing during the edit.
+2. Save the draft with `,s`. Open Review with `,r`. Read the recipient and the last line, then press Enter on Cancel. Nothing went to the displays.
+3. Review again and use `l Enter` to publish once. Look for **On display**. For a recovery, clear the message with `gi`, Esc, `gg dG` and Esc. **Fix message** opens the field in Vim Normal. Press `u` to undo and Esc to leave the field.
+
+## Adaptive commands
+
+Open the [day ticket](../crates/sable-demo/examples/adaptive-commands.rs) with Enter and return with Esc. Shrink the window until **Print** moves into **More**. Widen the window with Print focused. The same command should remain reachable, and More should disappear when every action fits.
+
+Try `Space Space`, type `print` and press Enter. Check one print and zero PDF copies. Add a reminder with `,a`. Inspect a refund with `,r` and choose Cancel. Verify that the ticket and reminder are still active. Nothing is printed, sent or refunded. **Start over** restores a refunded ticket.
 
 ## Further questions
 

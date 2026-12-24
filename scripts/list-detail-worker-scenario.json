@@ -1,0 +1,69 @@
+[
+  {
+    "name": "start",
+    "keys": "enter i",
+    "expect": {"focused_id":"detail:185:reply","focus_in_viewport":true,"overlays":[],"app":{"open":185,"closed":false,"deliveries":[]},"mode":"VimEdit","mode_badge":"INSERT"}
+  },
+  {
+    "name": "paste",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf 'Desk %d · Zürich  \\n' {1..24} | wl-copy; wtype -s 150 -M ctrl -k v -m ctrl -s 150"],
+    "expect": {"focused_id":"detail:185:reply","focus_in_viewport":true,"overlays":[],"app":{"open":185,"closed":false,"deliveries":[]},"mode":"VimEdit","mode_badge":"INSERT","targets_in_view":["detail:185:copy","detail:185:send"]}
+  },
+  {
+    "name": "finish",
+    "keys": "escape escape , t , r",
+    "expect": {"focused_id":"confirm:accept","focus_in_viewport":true,"overlays":["send:185"],"app":{"open":185,"closed":false,"deliveries":[],"closing":185},"targets_in_view":["confirm:accept","confirm:cancel"]}
+  },
+  {
+    "name": "end",
+    "keys": "shift-g",
+    "expect": {"focused_id":"confirm:accept","focus_in_viewport":true,"overlays":["send:185"],"app":{"open":185,"closed":false,"deliveries":[]},"targets_in_view":["confirm:accept","confirm:cancel"]}
+  },
+  {
+    "name": "start-again",
+    "keys": "g g",
+    "expect": {"focused_id":"confirm:accept","focus_in_viewport":true,"overlays":["send:185"],"app":{"open":185,"closed":false,"deliveries":[]},"targets_in_view":["confirm:accept","confirm:cancel"]}
+  },
+  {
+    "name": "closed",
+    "wait_app": {"closed":true},
+    "wait_app_timeout": 14,
+    "expect": {"focused_id":"detail:185:copy","focus_in_viewport":true,"overlays":[],"app":{"open":185,"closed":true,"deliveries":[],"drafts":[185,184,182],"closing":null},"targets_exclude":["detail:185:send","detail:185:reply"],"targets_in_view":["detail:185:copy"]}
+  },
+  {
+    "name": "replace-clipboard",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf prior | wl-copy; wtype -s 150 -k Return -s 180"],
+    "expect": {"focused_id":"detail:185:copy","focus_in_viewport":true,"overlays":[],"app":{"open":185,"closed":true,"deliveries":[],"drafts":[185,184,182]},"targets_exclude":["detail:185:send","detail:185:reply"],"targets_in_view":["detail:185:copy"]}
+  },
+  {
+    "name": "verify-copy",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; timeout 2 wl-paste --no-newline | cmp - <(printf 'Desk %d · Zürich  \\n' {1..24})"],
+    "expect": {"focused_id":"detail:185:copy","focus_in_viewport":true,"overlays":[],"app":{"open":185,"closed":true,"deliveries":[],"drafts":[185,184,182]},"targets_exclude":["detail:185:send","detail:185:reply"],"targets_in_view":["detail:185:copy"]}
+  },
+  {
+    "name": "other-owner",
+    "keys": ", b j enter , r",
+    "expect": {"focused_id":"confirm:accept","focus_in_viewport":true,"overlays":["send:184"],"app":{"open":184,"deliveries":[]},"targets_in_view":["confirm:accept","confirm:cancel"]}
+  },
+  {
+    "name": "deliberate",
+    "click_at": "confirm:accept",
+    "expect": {"focused_id":"detail:184:copy","focus_in_viewport":true,"overlays":[],"app":{"open":184,"deliveries":[184],"closed":false,"sent":true,"drafts":[185,182]},"targets_exclude":["detail:184:send","detail:184:reply"]}
+  },
+  {
+    "name": "before-expiry",
+    "keys": ", i , g enter , t , b j enter ,",
+    "expect": {"focused_id":"detail:184:copy","focus_in_viewport":true,"overlays":[],"app":{"open":184,"closing":186,"deliveries":[184]},"local_commands":{"g":"Focus #186 in Active","c":"Close #184 · Maya Chen now"}}
+  },
+  {
+    "name": "retired",
+    "wait_app": {"closing":null},
+    "wait_app_timeout": 14,
+    "expect": {"focused_id":"detail:184:copy","focus_in_viewport":true,"overlays":[],"app":{"open":184,"visible":[184,183,182,181,180],"deliveries":[184]},"local_commands":{"g":null,"c":"Close #184 · Maya Chen now"}}
+  },
+  {
+    "name": "pending-key",
+    "keys": "g",
+    "expect": {"focused_id":"detail:184:copy","focus_in_viewport":true,"overlays":[],"app":{"open":184,"closed":false,"sent":true,"deliveries":[184]},"local_commands":null,"status_msg":"Report #186 is no longer active"}
+  }
+]
