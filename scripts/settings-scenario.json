@@ -1,0 +1,97 @@
+[
+  {
+    "name": "round-trip",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","requests":0,"basel.saved.at":"07:13","zurich.saved.at":"17:27","zurich.saved.delivery.phone":"work"},"regions_in_view":["trips","route","preview"],"targets_in_view":["trip:basel","trip:zurich","basel:message","basel:alerts"],"targets_exclude":["basel:save"]}
+  },
+  {
+    "name": "earlier",
+    "keys": "e 0 shift-c 1 0 escape escape",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"basel.phase":"draft","basel.saved.at":"07:13","basel.draft.at":"07:08"},"regions_in_view":["trips","route","preview"],"targets_in_view":["basel:save","basel:discard"]}
+  },
+  {
+    "name": "sending",
+    "keys": ", s",
+    "expect": {"focused_id":"basel:cancel","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","basel.phase":"saving","basel.request":1,"basel.saved.at":"07:13","basel.draft.at":"07:08"},"regions_in_view":["trips","progress","preview"],"targets_exclude":["basel:save","basel:minutes"]}
+  },
+  {
+    "name": "switch",
+    "hint_for": "trip:zurich",
+    "after_hint_keys": "} e 0 r 2 escape",
+    "expect": {"focused_id":"zurich:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","zurich.saved.at":"17:27","zurich.draft.at":"17:17","basel.phase":"saving"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "late-failure",
+    "keys": ", f",
+    "expect": {"focused_id":"zurich:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","basel.phase":"failed","basel.saved.at":"07:13","zurich.phase":"draft","zurich.draft.at":"17:17","zurich.saved.at":"17:27"},"regions_in_view":["trips","route","preview"],"targets_in_view":["zurich:save"]}
+  },
+  {
+    "name": "return",
+    "hint_for": "trip:basel",
+    "after_hint_keys": "}",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","basel.phase":"failed","basel.draft.at":"07:08","zurich.draft.at":"17:17"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "retry-save",
+    "keys": ", s"
+  },
+  {
+    "name": "retry",
+    "hint_for": "trip:zurich",
+    "after_hint_keys": "}",
+    "expect": {"focused_id":"zurich:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","requests":2,"basel.request":2,"zurich.draft.at":"17:17"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "open-picker",
+    "click_at": "zurich:device",
+    "keys": "t r a",
+    "expect": {"focused_id":"picker:input","focus_in_viewport":true,"overlays":["zurich:phones"],"app":{"zurich.draft.delivery.phone":"work","basel.phase":"saving"},"targets_include":["picker:option:travel"]}
+  },
+  {
+    "name": "travel",
+    "keys": "enter",
+    "expect": {"focused_id":"zurich:device","focus_in_viewport":true,"overlays":[],"app":{"zurich.draft.delivery.phone":"travel","zurich.saved.delivery.phone":"work"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "late-success",
+    "keys": ", e",
+    "expect": {"focused_id":"zurich:device","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","basel.saved.at":"07:08","basel.phase":"saved","zurich.draft.delivery.phone":"travel","zurich.draft.at":"17:17","zurich.saved.at":"17:27","zurich.phase":"draft"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "ask-discard",
+    "click_at": "zurich:discard",
+    "expect": {"focused_id":"confirm:accept","focus_in_viewport":true,"overlays":["zurich:discard"],"app":{"open":"zurich","zurich.phase":"draft"}}
+  },
+  {
+    "name": "keep-editing",
+    "keys": "escape",
+    "expect": {"focused_id":"zurich:discard","focus_in_viewport":true,"overlays":[],"app":{"zurich.draft.delivery.phone":"travel","basel.saved.at":"07:08"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "alert",
+    "click_at": "zurich:alerts",
+    "keys": "j",
+    "expect": {"focused_id":"zurich:save","focus_in_viewport":true,"overlays":[],"app":{"zurich.draft.delivery.changes":true,"zurich.saved.delivery.changes":false},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "stop-save",
+    "keys": "enter enter",
+    "expect": {"focused_id":"zurich:minutes","focus_in_viewport":true,"overlays":[],"app":{"requests":3,"zurich.phase":"cancelled","zurich.saved.at":"17:27","zurich.draft.at":"17:17"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "save-return",
+    "keys": ", s , e",
+    "expect": {"focused_id":"zurich:minutes","focus_in_viewport":true,"overlays":[],"app":{"requests":4,"zurich.phase":"saved","zurich.saved.at":"17:17","zurich.saved.delivery.phone":"travel","zurich.saved.delivery.changes":true,"basel.saved.at":"07:08"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "undo-basel",
+    "hint_for": "trip:basel",
+    "after_hint_keys": "} u",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","basel.phase":"undone","basel.saved.at":"07:13","zurich.saved.at":"17:17"},"regions_in_view":["trips","route","preview"]}
+  },
+  {
+    "name": "verify",
+    "hint_for": "trip:zurich",
+    "after_hint_keys": "}",
+    "expect": {"focused_id":"zurich:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","zurich.phase":"saved","zurich.saved.at":"17:17","zurich.draft.at":"17:17","zurich.saved.delivery.phone":"travel","zurich.saved.delivery.changes":true,"basel.saved.at":"07:13"},"regions_in_view":["trips","route","preview"]}
+  }
+]

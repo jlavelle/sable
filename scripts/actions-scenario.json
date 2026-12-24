@@ -1,0 +1,57 @@
+[
+  {
+    "name": "failed",
+    "expect": {"focused_id": "save", "focus_in_viewport": true, "app": {"phase": "failed", "requests": 0, "active": "07:13", "draft": "07:08"}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "held-enter",
+    "expect": {"focused_id": "cancel", "focus_in_viewport": true, "app": {"phase": "saving", "requests": 1, "active": "07:13", "draft": "07:08"}, "targets_exclude": ["save", "undo", "done"], "regions_in_view": ["times", "result"]},
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -P Return -s 850 -p Return -s 120"]
+  },
+  {
+    "name": "cancel-save",
+    "keys": "enter",
+    "expect": {"focused_id": "save", "focus_in_viewport": true, "app": {"phase": "cancelled", "requests": 1, "active": "07:13", "draft": "07:08"}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "retry",
+    "keys": "enter",
+    "expect": {"focused_id": "cancel", "focus_in_viewport": true, "app": {"phase": "saving", "requests": 2, "active": "07:13", "draft": "07:08"}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "failed-again",
+    "keys": ", f",
+    "expect": {"focused_id": "save", "focus_in_viewport": true, "app": {"phase": "failed", "requests": 2, "active": "07:13", "draft": "07:08"}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "automatic-reply",
+    "keys": "enter",
+    "expect": {"focused_id": "done", "focus_in_viewport": true, "app": {"phase": "saved", "requests": 3, "active": "07:08", "draft": null}, "targets_include": ["undo", "done"], "regions_in_view": ["times", "result"]},
+    "wait_app": {"phase": "saved"}
+  },
+  {
+    "name": "undo",
+    "keys": "u",
+    "expect": {"focused_id": "restart", "focus_in_viewport": true, "app": {"phase": "undone", "requests": 3, "active": "07:13", "draft": null}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "restart",
+    "keys": "enter",
+    "expect": {"focused_id": "save", "focus_in_viewport": true, "app": {"phase": "failed", "requests": 3, "active": "07:13", "draft": "07:08"}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "save",
+    "keys": "enter , e",
+    "expect": {"focused_id": "done", "focus_in_viewport": true, "app": {"phase": "saved", "requests": 4, "active": "07:08", "draft": null}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "done",
+    "keys": "enter",
+    "expect": {"focused_id": "restart", "focus_in_viewport": true, "app": {"phase": "done", "requests": 4, "active": "07:08", "draft": null}, "regions_in_view": ["times", "result"]}
+  },
+  {
+    "name": "discard",
+    "keys": "enter h enter",
+    "expect": {"focused_id": "restart", "focus_in_viewport": true, "app": {"phase": "discarded", "requests": 4, "active": "07:13", "draft": null}, "regions_in_view": ["times", "result"]}
+  }
+]

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "start",
+    "expect": {"viewport":[400,520], "targets_in_view":["delivery:phone"], "app":{"draft.destination":"desktop","saved.destination":"desktop"}}
+  },
+  {
+    "name": "choose-phone",
+    "click_at": "delivery:phone",
+    "expect": {"focused_id":"delivery:phone", "app":{"draft.destination":"phone","saved.destination":"desktop"}, "targets_in_view":["save"]}
+  },
+  {
+    "name": "cover-save",
+    "keys": "space",
+    "expect": {"focused_id":"delivery:phone"}
+  },
+  {
+    "name": "dismiss-panel",
+    "double_click_at": "save",
+    "expect": {"focused_id":"delivery:phone", "mode":"UiNormal", "app":{"draft.destination":"phone","saved.destination":"desktop"}}
+  },
+  {
+    "name": "fresh-click",
+    "click_at": "save",
+    "expect": {"app":{"saved.destination":"phone","saved.phone":"personal"}, "regions_in_view":["preview"]}
+  }
+]

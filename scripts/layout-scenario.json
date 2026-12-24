@@ -1,0 +1,41 @@
+[
+  {
+    "name": "aligned",
+    "expect": {"focused_id": "lift", "focus_in_viewport": true, "app": {"stacked": false, "step_free": true, "minutes": 8, "reminder": false}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  },
+  {
+    "name": "stacked",
+    "keys": ", s",
+    "expect": {"focused_id": "lift", "focus_in_viewport": true, "app": {"stacked": true}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  },
+  {
+    "name": "stairs",
+    "keys": "enter",
+    "expect": {"focused_id": "lift", "focus_in_viewport": true, "app": {"step_free": false, "minutes": 4}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  },
+  {
+    "name": "lift",
+    "keys": "enter , s",
+    "expect": {"focused_id": "lift", "focus_in_viewport": true, "app": {"stacked": false, "step_free": true}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  },
+  {
+    "name": "confirm",
+    "keys": "j enter",
+    "expect": {"overlays": ["reminder"], "focused_id": "confirm:accept", "app": {"reminder": false}}
+  },
+  {
+    "name": "cancel",
+    "keys": "escape",
+    "expect": {"overlays": [], "focused_id": "reminder", "focus_in_viewport": true, "app": {"reminder": false}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  },
+  {
+    "name": "set",
+    "keys": "enter enter",
+    "expect": {"overlays": [], "focused_id": "reminder", "focus_in_viewport": true, "app": {"reminder": true}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  },
+  {
+    "name": "remove",
+    "keys": "enter enter",
+    "expect": {"overlays": [], "focused_id": "reminder", "app": {"reminder": false}, "regions_in_view": ["times", "estimate", "route", "summary"]}
+  }
+]

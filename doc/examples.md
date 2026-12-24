@@ -8,6 +8,11 @@ Each [Cargo example](../crates/sable-demo/examples/) runs independently. Start w
 | Which item is focused, open, marked or failing? | [Colors](#colors) |
 | What belongs together? | [Surfaces](#surfaces) |
 | Can I inspect a rejected update and copy the correction? | [Document](#document) |
+| Will the route and reminder still fit after a resize? | [Layout](#layout) |
+| Did a retry change the active reminder? | [Actions](#actions) |
+| Can I correct the time and keep my message? | [Text input](#text-input) |
+| Where will the reminder arrive? | [Choices](#choices) |
+| Which reminder changed while I edited the other trip? | [Settings](#settings) |
 
 Run `nix develop -c ./scripts/sable-example screen-composition` for a tab on Sway or `nix develop -c cargo run -p sable-demo --example screen-composition` for a standalone window. Use the file name without `.rs`. Each tab uses its own sample data. No tab sends notifications or writes to a service.
 
@@ -132,6 +137,67 @@ Run `nix develop -c cargo test -p sable-demo --example surfaces` for the layout,
 The startup flags `--pan`, `--plain` and `--output` can be combined. `SourceOptions` defaults to wrapping, with plain text and no gutter. The report opts into JSON highlighting and logical line numbers for the input, and diff highlighting for the patch. Highlighting is lexical. The error and the corrected value come from `serde_json`.
 
 Run `nix develop -c cargo test -p sable-demo --example document` for the keyboard, pointer, reflow and clipboard tests. The [native scenario](../scripts/document-scenario.json) also [compares the actual clipboard bytes](../scripts/check-document-copy) in private Sway. See the [review record](core-example-review.md) for the checks across Colors, Surfaces and Document.
+
+## Layout
+
+[Layout](../crates/sable-demo/examples/layout.rs) follows IC 108 from Zürich to Basel. Find the lift to platform 8. The step-free route takes eight minutes. Press Enter to switch to the stairs and check the four-minute estimate.
+
+1. Press `,s` to stack the times, then again to align them. Start with `--stacked` to open the other arrangement. This tab lays out a whole screen. The Layout view in Typography compares text metrics.
+2. Resize from 1440×900 to 400×520 and 600×450 with **Step-free route** focused. The stations should stay together, with the route and its estimate in view. Only the middle section scrolls. `,r` switches routes and `Space t t` switches themes.
+3. Press `j Enter` to review a reminder. Cancel with Esc. Press `Enter Enter` to set it for 07:08. The footer should offer **Remove reminder** and the route should stay put.
+
+See the [layout tests](../crates/sable-demo/examples/layout/tests.rs) and [native sequence](../scripts/layout-scenario.json).
+
+## Actions
+
+[Actions](../crates/sable-demo/examples/actions.rs) opens after a failed attempt to move the reminder from 07:13 to 07:08. The five-minute reminder is still active.
+
+1. Hold Enter on **Try again**. A single request starts. The only available form action while waiting is **Cancel save**. Cancelling keeps the draft. **Discard change** removes it.
+2. Try again. Let the four-second reply arrive, or press `,e` for success or `,f` for failure while saving. `,s` starts a save like the button. Launch with `--manual` to wait indefinitely for one of these keys or cancellation.
+3. After success, press `u` to restore 07:13 or choose **Done** to keep 07:08. **Start over** restores the failed attempt. Old replies must have no effect on a new attempt.
+
+See the [race and pointer tests](../crates/sable-demo/examples/actions/tests.rs) and [native sequence](../scripts/actions-scenario.json).
+
+## Text input
+
+[Text input](../crates/sable-demo/examples/text-input.rs) starts with a saved reminder at 07:13 and an invalid draft of 90 minutes. The editor accepts 1 through 60 whole minutes.
+
+1. Press Enter, `Ctrl+u` and type `10`. The preview should show 07:08. Press Enter to leave the field. A failed Review opens Vim Normal at the error. Start with `0` there. A click on the idle field starts Insert. If the badge reads `VIM·PENDING`, cancel the unfinished command with Esc first.
+2. Press `j A` to append to the message. Enter starts a new line. `Ctrl+v` pastes in Insert. Press Esc twice to finish or click **Review reminder** directly. Try an invalid minute value first. The draft should survive and focus should return to the minutes.
+3. With valid input, open Review. **Cancel** in the confirmation keeps the draft. **Cancel** on the form discards the draft. Reopen it to check the saved time and message. Try again and confirm to change the saved value.
+
+For direct entry, click just after 90, press Backspace twice and type `10`. Tab starts typing in the message. Shift+Tab returns to the minutes at the insertion point. `f` and a field’s tag also start Insert. `j` and `k` leave navigation active.
+
+See the [form traversal replay](../scripts/text-input-tab-scenario.json), [text input tests](../crates/sable-demo/examples/text-input/tests.rs), [native sequence](../scripts/text-input-scenario.json) and [clipboard replay](../scripts/text-input-paste-scenario.json).
+
+## Choices
+
+[Choices](../crates/sable-demo/examples/choices.rs) starts with a desktop reminder at 07:08 and an independent alert for platform changes.
+
+1. Press `l`. The ring moves to Phone. The dot and preview stay on Desktop. Enter chooses Phone. Now the preview names a phone and a device picker appears.
+2. Press `j Enter` to turn off platform alerts. Press `j Enter` again to choose a device. Type `zz` and press Enter. Nothing should be chosen. Use **Clear** or `Ctrl+u`, type `wo` and press Enter to choose Work phone. Reopen with Enter, move with the arrow keys and dismiss with Esc.
+3. Save, reopen and select Both. Toggle alerts, then cancel the form. The saved phone and alert preference should survive. Repeat with the pointer.
+
+See the [choice and picker tests](../crates/sable-demo/examples/choices/tests.rs) and [native sequence](../scripts/choices-scenario.json).
+
+## Settings
+
+[Settings](../crates/sable-demo/examples/settings.rs) puts both legs of a round trip in one window. The dot marks the open trip. The ring follows focus. Each trip shows its saved reminder and any pending or failed save. The preview below the form reflects edits immediately. A selected phone can still be a draft.
+
+For the walkthrough run `nix develop -c cargo run -p sable-demo --example settings -- --manual`. This leaves time to inspect each change. The live tab normally completes a save after six seconds. In either mode `,e` and `,f` simulate success and failure. They act on the open trip if it is saving, otherwise on the only pending trip. Press `,` to see the target. Use these commands after leaving the editor.
+
+1. Basel departs at 07:18. Press Enter, `Ctrl+u`, type `10` and press Enter. Compare the old time of 07:13 with the preview of 07:08. Start saving with `,s`.
+2. Open Zürich with a click, or `f` and its label. Press `}` for the minutes, then Enter, `0r2` and Esc to change 15 minutes to 25. The new time is 17:17. Press `,f`. Basel should say Failed and stay at 07:13. Zürich keeps its draft and focus.
+3. Open Basel, retry with `,s` and return to Zürich. Click Work phone, type `tra` and press Enter. Press `,e`. Basel now shows 07:08. Zürich still has Work phone saved and Travel phone in the preview.
+4. Try **Discard** and Esc. Start a save, then choose **Cancel save**. Both paths keep your edits. Save Zürich with `,s` and `,e`. Open Basel and press `u` to restore its previous reminder. Check that Zürich kept its new time and phone.
+
+To use the keyboard in step 3, start from Zürich’s minutes. In one column press `j j j`. In two columns press `l j`. Enter opens the phone picker. After choosing, `j` reaches platform alerts. Press `x` to toggle them. The next `j` reaches Save and `l` reaches Discard. Movement follows the layout. In two columns `k` from Save can land on Message, which extends below Alerts.
+
+Clear the minutes. An error replaces the time in the preview. The delivery details and both buttons stay in place. The primary action reads **Fix minutes**, and `,s` moves there too. Use a whole number from 1 to 60. To test text alone, change the message and click Save while still in Insert. A change to the alert switch, time or phone is unnecessary.
+
+To review a particular reminder, open it, focus a field and press F8 then Enter in the tab. The [feedback note](feedback.md#leave-a-note) stays with that trip even when the other one finishes saving.
+
+The [model](../crates/sable-demo/examples/settings/model.rs) keeps each draft, pending attempt and undo history separate. The [view](../crates/sable-demo/examples/settings/view.rs) uses the same [minute validation](../crates/sable-demo/examples/support/minutes.rs) and [phone choices](../crates/sable-demo/examples/support/delivery.rs) as the smaller examples. See the [review and replays](settings-review.md) and [authoring guide](../skills/sable/references/settings.md).
 
 ## Further questions
 

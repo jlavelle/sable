@@ -1,0 +1,95 @@
+[
+  {
+    "name": "measure",
+    "expect": {"mode":"UiNormal","targets_in_view":["basel:minutes","basel:message"],"viewport":[580,360]}
+  },
+  {
+    "name": "gutter",
+    "click_at": [301,142],
+    "expect": {"mode":"UiNormal","app":{"requests":0}}
+  },
+  {
+    "name": "edit",
+    "keys": "e 0 shift-c 1 0 escape escape",
+    "expect": {"app":{"basel.draft.at":"07:08","basel.saved.at":"07:13"},"targets_in_view":["basel:save","basel:discard"]}
+  },
+  {
+    "name": "ask",
+    "click_at": "basel:discard",
+    "keys": "f",
+    "expect": {"overlays":["basel:discard"],"mode":"Hint","hints_min":2,"active_hints":{"confirm:cancel":"hh"}}
+  },
+  {
+    "name": "hold-one-key",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 100 -P h -s 900 -p h -s 120"],
+    "expect": {"mode":"Hint","overlays":["basel:discard"],"app":{"basel.draft.at":"07:08"},"active_hints":{"confirm:cancel":"hh"}}
+  },
+  {
+    "name": "cancel",
+    "keys": "escape escape f",
+    "expect": {"mode":"Hint","overlays":[],"app":{"basel.draft.at":"07:08"},"active_hints":{"basel:message":"ga"}}
+  },
+  {
+    "name": "prefix",
+    "keys": "g",
+    "expect": {"mode":"Hint"}
+  },
+  {
+    "name": "hold-ending",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 100 -P a -s 900 -p a -s 120"],
+    "expect": {"mode_badge":"INSERT","focused_id":"basel:message","app":{"basel.changed_note":false}}
+  },
+  {
+    "name": "select-save",
+    "keys": "escape escape , s"
+  },
+  {
+    "name": "select",
+    "hint_for": "trip:zurich",
+    "after_hint_keys": "}",
+    "expect": {"app":{"open":"zurich","basel.phase":"saving","basel.changed_note":false},"targets_in_view":["zurich:alerts","zurich:device"]}
+  },
+  {
+    "name": "both-pending-save",
+    "click_at": "zurich:alerts",
+    "keys": ", s"
+  },
+  {
+    "name": "both-pending",
+    "hint_for": "trip:basel",
+    "after_hint_keys": "} ,",
+    "expect": {"app":{"basel.request":1,"zurich.request":2,"requests":2},"local_commands":{"f":"Fail save for Basel","e":"Finish save for Basel"}}
+  },
+  {
+    "name": "fail-first-save",
+    "keys": "f , s"
+  },
+  {
+    "name": "fail-first",
+    "hint_for": "trip:zurich",
+    "after_hint_keys": "} ,",
+    "expect": {"app":{"basel.request":3,"zurich.request":2,"requests":3},"local_commands":{"f":"Fail save for Zürich"}}
+  },
+  {
+    "name": "succeed-second",
+    "keys": "e",
+    "expect": {"app":{"open":"zurich","zurich.saved.delivery.changes":true,"basel.phase":"saving","zurich.phase":"saved","basel.saved.at":"07:13"}}
+  },
+  {
+    "name": "undo-second",
+    "keys": "u , e",
+    "expect": {"app":{"zurich.saved.delivery.changes":false,"basel.phase":"saved","basel.saved.at":"07:08","zurich.phase":"undone","requests":3}}
+  },
+  {
+    "name": "long-message",
+    "hint_for": "trip:basel",
+    "after_hint_keys": "} j e 0 shift-c m e e t space b y space t h e space l i f t space n e x t space t o space t h e space t i c k e t space o f f i c e enter w e space c a n space t a k e space t h e space t r a i n space f r o m space p l a t f o r m space e i g h t enter i f space t h e space t i m e space c h a n g e s space c a l l space m e space b e f o r e space j o i n i n g space t h e space q u e u e space f o r space c o f f e e escape escape",
+    "expect": {"mode":"UiNormal","focused_id":"basel:message","app":{"basel.changed_note":true,"basel.draft.lines":3,"basel.saved.lines":1}}
+  },
+  {
+    "name": "copy-exact",
+    "run": ["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf sentinel | wl-copy; wtype -s 150 -M ctrl -k c -m ctrl -s 150; wl-paste --no-newline | cmp - <(printf %s 'meet by the lift next to the ticket office\nwe can take the train from platform eight\nif the time changes call me before joining the queue for coffee')"],
+    "keys": ", s , e",
+    "expect": {"app":{"basel.saved.lines":3,"basel.phase":"saved","zurich.phase":"undone","requests":4}}
+  }
+]

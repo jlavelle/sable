@@ -33,6 +33,31 @@ examples = {
         ("output", "Inspect line 4", "The decoder expects a number. The quotes make 8 a string."),
         ("correction", "Check the change", "The diff removes just the quotes. Copy keeps the full document."),
     ]),
+    "layout": ("How long do I need to reach platform 8?", [
+        ("aligned", "Find the lift", "Match the 07:18 departure with the step-free route and its eight-minute estimate."),
+        ("stacked", "Stack the times", "The same journey reads top to bottom. Check where the platform and action land."),
+        ("stairs", "Change the route", "The north stairs take four minutes. The departure and reminder action stay put."),
+    ]),
+    "actions": ("Which reminder is active?", [
+        ("failed", "Recover a draft", "The save failed. The five-minute reminder is still active at 07:13."),
+        ("held-enter", "Retry once", "Holding Enter starts one request. Cancel save keeps the 07:08 draft."),
+        ("automatic-reply", "Check the reply", "After a successful retry, the reminder moves to 07:08. Undo restores 07:13."),
+    ]),
+    "text-input": ("Can I fix one digit and keep my message?", [
+        ("invalid", "Find the error", "90 minutes is outside the allowed range. The saved time is 07:13."),
+        ("live", "Replace the 9", "The preview shows 07:08 while the minutes field is still active."),
+        ("save", "Verify the result", "After another line and a confirmed save, look for both lines and the new time."),
+    ]),
+    "choices": ("Where will my reminder arrive?", [
+        ("focus-phone", "Move focus", "The ring moves to Phone. Desktop still has the selected dot."),
+        ("choose-phone", "Choose Phone", "Enter selects Phone and reveals the device picker. Platform alerts stay on."),
+        ("save", "Verify delivery", "After choosing Work phone and switching off platform alerts, check both saved settings."),
+    ]),
+    "settings": ("Which new reminder time took effect?", [
+        ("switch", "Switch during a save", "Basel is saving. Zürich is still set for 17:27. The 17:17 reminder is a draft."),
+        ("late-failure", "Find the failure", "Basel’s save failed. Its reminder stays at 07:13. Focus stays in Zürich’s minutes field."),
+        ("late-success", "Check the retry", "Basel is now set for 07:08. Zürich still uses Work phone. Travel phone is a draft."),
+    ]),
 }
 
 

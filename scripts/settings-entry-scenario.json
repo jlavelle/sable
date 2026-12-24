@@ -1,0 +1,17 @@
+[
+  {"name":"start","expect":{"focused_id":"basel:minutes","targets_in_view":["basel:minutes"],"regions_in_view":["lead-time"]}},
+  {
+    "name":"tab",
+    "run":["wtype","-s","160","-P","Tab","-s","1050","-p","Tab","-s","120"],
+    "expect":{"focused_id":"basel:message","mode_badge":"INSERT","targets_in_view":["basel:message"],"regions_in_view":["text-label"],"app":{"basel.changed_note":false}}
+  },
+  {"name":"previous","keys":"shift-tab","expect":{"focused_id":"basel:minutes","mode_badge":"INSERT","targets_in_view":["basel:minutes"],"regions_in_view":["lead-time"]}},
+  {"name":"normal","keys":"escape","expect":{"mode_badge":"VIM·NORMAL","focused_id":"basel:minutes","regions_in_view":["lead-time"]}},
+  {"name":"leave","keys":"escape","expect":{"mode":"UiNormal","focused_id":"basel:minutes","regions_in_view":["lead-time"]}},
+  {"name":"hint","hint_for":"basel:message","expect":{"focused_id":"basel:message","mode_badge":"INSERT","targets_in_view":["basel:message"]}},
+  {"name":"type","keys":"a escape escape","expect":{"focused_id":"basel:message","app":{"basel.changed_note":true,"requests":0}}},
+  {
+    "name":"copy",
+    "run":["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf old | wl-copy; wtype -s 120 -M ctrl -k c -m ctrl -s 150; timeout 2 wl-paste --no-newline | cmp - <(printf %s 'aMeet by the lift at platform 8.')"]
+  }
+]

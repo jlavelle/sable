@@ -1,0 +1,91 @@
+[
+  {
+    "name": "desktop",
+    "expect": {"focused_id": "delivery:desktop", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "desktop", "draft.phone": null, "draft.changes": true, "saved.destination": "desktop"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "focus-phone",
+    "keys": "l",
+    "expect": {"focused_id": "delivery:phone", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "desktop", "draft.phone": null, "draft.changes": true, "saved.destination": "desktop"}, "targets_exclude": ["device"], "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "choose-phone",
+    "keys": "enter",
+    "expect": {"focused_id": "delivery:phone", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "personal", "draft.changes": true, "saved.destination": "desktop"}, "targets_include": ["device"], "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "no-changes",
+    "keys": "j enter",
+    "expect": {"focused_id": "changes", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "personal", "draft.changes": false, "saved.destination": "desktop"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "picker",
+    "keys": "j enter",
+    "expect": {"focused_id": "picker:input", "focus_in_viewport": true, "overlays": ["phones"], "app": {"draft.destination": "phone", "draft.phone": "personal", "draft.changes": false, "saved.destination": "desktop"}, "targets_include": ["picker:cancel", "picker:option:personal", "picker:option:spare"]}
+  },
+  {
+    "name": "empty",
+    "keys": "z z enter",
+    "expect": {"focused_id": "picker:input", "focus_in_viewport": true, "overlays": ["phones"], "app": {"draft.destination": "phone", "draft.phone": "personal", "draft.changes": false, "saved.destination": "desktop"}, "targets_exclude": ["picker:option:"], "targets_include": ["picker:clear", "picker:cancel"]}
+  },
+  {
+    "name": "recover",
+    "keys": "backspace backspace w o",
+    "expect": {"focused_id": "picker:input", "focus_in_viewport": true, "overlays": ["phones"], "app": {"draft.destination": "phone", "draft.phone": "personal", "draft.changes": false, "saved.destination": "desktop"}, "targets_include": ["picker:option:work"], "targets_exclude": ["picker:option:personal"]}
+  },
+  {
+    "name": "work",
+    "keys": "enter",
+    "expect": {"focused_id": "device", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "work", "draft.changes": false, "saved.destination": "desktop"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "dismiss",
+    "keys": "enter down escape",
+    "expect": {"focused_id": "device", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "work", "draft.changes": false, "saved.destination": "desktop"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "save",
+    "keys": "j enter",
+    "expect": {"focused_id": "edit", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "work", "draft.changes": false, "saved.destination": "phone", "saved.phone": "work", "saved.changes": false}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "edit",
+    "keys": "enter",
+    "expect": {"focused_id": "delivery:phone", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "work", "draft.changes": false, "saved.destination": "phone", "saved.phone": "work", "saved.changes": false}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "both",
+    "keys": "l enter j enter",
+    "expect": {"focused_id": "changes", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "both", "draft.phone": "work", "draft.changes": true, "saved.destination": "phone", "saved.phone": "work", "saved.changes": false}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "cancel",
+    "keys": "j j l enter",
+    "expect": {"focused_id": "edit", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "work", "draft.changes": false, "saved.destination": "phone", "saved.phone": "work", "saved.changes": false}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "restore",
+    "keys": "enter",
+    "expect": {"focused_id": "delivery:phone", "focus_in_viewport": true, "overlays": [], "app": {"draft.destination": "phone", "draft.phone": "work", "draft.changes": false, "saved.destination": "phone", "saved.phone": "work", "saved.changes": false}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "blank-search",
+    "keys": "j j enter space enter",
+    "expect": {"focused_id": "device", "app": {"draft.phone": "work"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "search-again",
+    "keys": "enter",
+    "expect": {"overlays": ["phones"], "focused_id": "picker:input"}
+  },
+  {
+    "name": "paste-device",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; printf Travel | wl-copy; wtype -s 150 -M ctrl -k v -m ctrl -s 150"],
+    "expect": {"overlays": ["phones"], "targets_include": ["picker:option:travel"], "targets_exclude": ["picker:option:work"]}
+  },
+  {
+    "name": "picked-device",
+    "keys": "enter",
+    "expect": {"overlays": [], "focused_id": "device", "app": {"draft.phone": "travel", "saved.phone": "work"}, "regions_in_view": ["preview"]}
+  }
+]

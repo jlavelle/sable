@@ -1,0 +1,64 @@
+[
+  {
+    "name": "insert",
+    "keys": "shift-a",
+    "expect": {"mode": "VimEdit", "focused_id": "minutes", "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "paste-long",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; printf '%0160d' 42 | wl-copy; wtype -s 150 -M ctrl -k v -m ctrl -s 150"],
+    "expect": {"focused_id": "minutes", "mode": "VimEdit", "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "invalid",
+    "keys": "escape escape",
+    "expect": {"focused_id": "minutes", "mode": "UiNormal", "app": {"digits": 162, "preview": null, "saved": "07:13"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "correct",
+    "keys": "e 0 shift-c",
+    "expect": {"mode": "VimEdit", "focused_id": "minutes", "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "paste-lead",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; printf 10 | wl-copy; wtype -s 150 -M ctrl -k v -m ctrl -s 150"],
+    "keys": "escape escape j shift-a",
+    "expect": {"focused_id": "note", "mode": "VimEdit", "app": {"digits": 2, "preview": "07:08", "saved": "07:13"}, "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "paste-message",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; printf '\\nMeet in sector C at Zürich HB, by the ticket office. Please bring your ticket and check the board.\\n日本語 🚂' | wl-copy; wtype -s 150 -M ctrl -k v -m ctrl -s 150"],
+    "expect": {"mode": "VimEdit", "focused_id": "note", "focus_in_viewport": true, "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "review",
+    "keys": "escape escape j enter",
+    "expect": {"overlays": ["save"], "focused_id": "confirm:accept", "app": {"preview": "07:08", "lines": 3, "changed_note": true}}
+  },
+  {
+    "name": "saved",
+    "keys": "enter",
+    "expect": {"overlays": [], "focused_id": "edit", "app": {"saved": "07:08", "lines": 3, "changed_note": false}, "regions_in_view": ["result"]}
+  },
+  {
+    "name": "change-message",
+    "keys": "enter j e g g d shift-g 0 shift-c",
+    "expect": {"focused_id": "note", "mode_badge": "INSERT"}
+  },
+  {
+    "name": "repeat-change",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; printf 'Cafe\\314\\201' | wl-copy; wtype -s 150 -M ctrl -k v -m ctrl -s 150"],
+    "keys": "escape 0 . escape j enter",
+    "expect": {"overlays": ["save"], "focused_id": "confirm:accept", "app": {"lines": 1, "changed_note": true}}
+  },
+  {
+    "name": "reopen-repeat",
+    "keys": "enter enter j",
+    "expect": {"focused_id": "note", "mode": "UiNormal", "app": {"saved": "07:08", "lines": 1, "changed_note": false}}
+  },
+  {
+    "name": "copy-saved-message",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; printf sentinel | wl-copy; wtype -s 150 -M ctrl -k c -m ctrl -s 150; wl-paste --no-newline | cmp - <(printf 'Cafe\\314\\201')"],
+    "expect": {"mode": "UiNormal", "focused_id": "note"}
+  }
+]

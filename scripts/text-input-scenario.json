@@ -1,0 +1,67 @@
+[
+  {
+    "name": "invalid",
+    "expect": {"focused_id": "minutes", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"view": "editor", "saved": "07:13", "preview": null}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "held-return",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -P Return -s 850 -p Return -s 120"],
+    "expect": {"mode": "VimEdit", "focused_id": "minutes", "focus_in_viewport": true, "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "pending-delete",
+    "keys": "escape d",
+    "expect": {"focused_id": "minutes", "mode_badge": "VIM·PENDING", "app": {"saved": "07:13"}}
+  },
+  {
+    "name": "cancel-operator",
+    "keys": "escape",
+    "expect": {"focused_id": "minutes", "mode_badge": "VIM·NORMAL", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "live",
+    "keys": "0 r 1",
+    "expect": {"focused_id": "minutes", "focus_in_viewport": true, "mode": "VimEdit", "overlays": [], "app": {"saved": "07:13"}, "mode_badge": "VIM·NORMAL", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "preview",
+    "keys": "escape",
+    "expect": {"focused_id": "minutes", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"preview": "07:08"}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "append-line",
+    "keys": "j shift-a enter",
+    "expect": {"focused_id": "note", "focus_in_viewport": true, "mode": "VimEdit", "overlays": [], "app": {"preview": "07:08"}, "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "message",
+    "keys": "escape escape",
+    "expect": {"focused_id": "note", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"preview": "07:08", "lines": 2, "changed_note": true}, "regions_in_view": ["preview"]},
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 150 -d 5 \"Meet in sector C.\" -s 150"]
+  },
+  {
+    "name": "review",
+    "keys": "j enter",
+    "expect": {"focused_id": "confirm:accept", "focus_in_viewport": true, "mode": "UiNormal", "overlays": ["save"], "app": {"preview": "07:08", "saved": "07:13"}}
+  },
+  {
+    "name": "keep-draft",
+    "keys": "escape",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"preview": "07:08", "saved": "07:13", "changed_note": true}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "save",
+    "keys": "enter enter",
+    "expect": {"focused_id": "edit", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"view": "summary", "saved": "07:08", "lines": 2}, "regions_in_view": ["result"]}
+  },
+  {
+    "name": "reopen",
+    "keys": "enter",
+    "expect": {"focused_id": "minutes", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"view": "editor", "preview": "07:08", "saved": "07:08", "lines": 2}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "cancel",
+    "keys": "e 0 r 2 escape j j l enter",
+    "expect": {"focused_id": "edit", "focus_in_viewport": true, "mode": "UiNormal", "overlays": [], "app": {"view": "summary", "saved": "07:08", "preview": "07:08", "lines": 2}, "regions_in_view": ["result"]}
+  }
+]

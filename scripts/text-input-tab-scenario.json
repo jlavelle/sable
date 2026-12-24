@@ -1,0 +1,21 @@
+[
+  {"name":"move","keys":"j k","expect":{"mode":"UiNormal","focused_id":"minutes","focus_in_viewport":true}},
+  {"name":"click","click_at":"minutes","keys":"backspace backspace 1 0","expect":{"mode_badge":"INSERT","focused_id":"minutes","focus_in_viewport":true}},
+  {
+    "name":"forward",
+    "run":["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -P Tab -s 910 -p Tab -s 140 A -M ctrl -k q -m ctrl -s 130"],
+    "expect":{"mode_badge":"INSERT","focused_id":"note","focus_in_viewport":true,"app":{"preview":"07:08","saved":"07:13"}}
+  },
+  {
+    "name":"literal",
+    "run":["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -k Tab -s 120 B -s 120"],
+    "expect":{"mode_badge":"INSERT","focused_id":"note","focus_in_viewport":true}
+  },
+  {"name":"back","keys":"shift-tab","expect":{"mode_badge":"INSERT","focused_id":"minutes","focus_in_viewport":true,"app":{"preview":"07:08","saved":"07:13","changed_note":true}}},
+  {"name":"resume","keys":"tab ctrl-q escape c escape escape","expect":{"mode":"UiNormal","focused_id":"note","focus_in_viewport":true}},
+  {
+    "name":"exact-bytes",
+    "run":["bash","-ec","test \"$SABLE_HEADLESS_SWAY\" = 1; printf old | wl-copy; wtype -s 150 -M ctrl -k c -m ctrl -s 150; wl-paste --no-newline | cmp - <(printf 'A\\tBcIC 108 leaves from platform 8.')"],
+    "expect":{"mode":"UiNormal","focused_id":"note","app":{"saved":"07:13","lines":1}}
+  }
+]

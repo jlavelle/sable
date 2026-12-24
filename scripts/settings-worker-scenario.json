@@ -1,0 +1,64 @@
+[
+  {
+    "name": "invalid",
+    "keys": "e 0 shift-c 9 0 escape escape ,",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"basel.phase":"draft","basel.draft.at":null,"basel.saved.at":"07:13","requests":0},"regions_in_view":["trips","route","preview"],"local_commands":{"s":"Save Basel","e":null}}
+  },
+  {
+    "name": "correct",
+    "keys": "s",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"basel.draft.at":null,"requests":0},"regions_in_view":["trips","route","preview"],"mode_badge":"VIM·NORMAL","local_commands":null}
+  },
+  {
+    "name": "check-time",
+    "keys": "0 r 1 escape ,",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"basel.draft.at":"07:08","requests":0},"regions_in_view":["trips","route","preview"],"local_commands":{"s":"Save Basel"}}
+  },
+  {
+    "name": "failed",
+    "keys": "s , f ,",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"basel.phase":"failed","basel.draft.at":"07:08","basel.saved.at":"07:13","requests":1},"regions_in_view":["trips","route","preview"],"local_commands":{"s":"Save Basel"}}
+  },
+  {
+    "name": "edit-during-retry-save",
+    "keys": "s"
+  },
+  {
+    "name": "edit-during-retry",
+    "hint_for": "trip:zurich",
+    "after_hint_keys": "} j shift-a enter G a t e space 2",
+    "expect": {"focused_id":"zurich:message","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","requests":2,"zurich.changed_note":false,"basel.phase":"saving","basel.request":2},"regions_in_view":["trips","route","preview"],"mode_badge":"INSERT","local_commands":null,"targets_in_view":["zurich:save"]}
+  },
+  {
+    "name": "reply-in-insert",
+    "wait_app": {"basel.phase":"saved"},
+    "wait_app_timeout": 15,
+    "expect": {"focused_id":"zurich:message","focus_in_viewport":true,"overlays":[],"app":{"open":"zurich","basel.saved.at":"07:08","basel.can_undo":true,"zurich.changed_note":false,"zurich.saved.lines":1},"regions_in_view":["trips","route","preview"],"mode_badge":"INSERT","targets_in_view":["zurich:save"]}
+  },
+  {
+    "name": "commit-message",
+    "keys": "escape escape",
+    "expect": {"focused_id":"zurich:message","focus_in_viewport":true,"overlays":[],"app":{"zurich.changed_note":true,"zurich.draft.lines":2,"zurich.saved.lines":1},"regions_in_view":["trips","route","preview"],"mode":"UiNormal"}
+  },
+  {
+    "name": "command-target-save",
+    "keys": ", s"
+  },
+  {
+    "name": "command-target",
+    "hint_for": "trip:basel",
+    "after_hint_keys": "} ,",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","zurich.phase":"saving","zurich.request":3},"regions_in_view":["trips","route","preview"],"local_commands":{"f":"Fail save for Zürich","s":null}}
+  },
+  {
+    "name": "reply-in-guide",
+    "wait_app": {"zurich.phase":"saved"},
+    "wait_app_timeout": 15,
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","zurich.saved.lines":2,"basel.phase":"saved"},"regions_in_view":["trips","route","preview"],"local_commands":{"f":null}}
+  },
+  {
+    "name": "obsolete-reply",
+    "keys": "f",
+    "expect": {"focused_id":"basel:minutes","focus_in_viewport":true,"overlays":[],"app":{"open":"basel","requests":3,"basel.phase":"saved","zurich.phase":"saved","basel.saved.at":"07:08","zurich.saved.lines":2},"regions_in_view":["trips","route","preview"],"local_commands":null,"status_msg":"This save has finished"}
+  }
+]
