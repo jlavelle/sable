@@ -8,10 +8,20 @@ Typed keyboard-first modal GUI framework for GPUI 0.3.0 and `vim-engine-rs`.
 - While you edit, make a batch of related changes and then run `nix develop -c ./scripts/check-quick`. It type-checks everything and runs only the suites you changed. Name suites to pick them, as in `./scripts/check-quick shared_keys settings -- section`. Keep the full checks below for commits.
 - Check formatting, the GPUI wall, clippy, tests, doctests, and the compile-fail gate: `nix develop -c ./scripts/check`
 - Run all eight gates, including the headless Sway visual suite: `./scripts/check-ax-gates`
+- Replay selected examples in both themes with `nix develop -c ./scripts/check-examples batch-actions live-reading --jobs 3`. Register extra scenarios and launch flags in [check-examples](scripts/check-examples).
 - Check the light theme visually: `nix develop -c ./scripts/headless-sway ./scripts/sable-drive --light --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo-light`
 - Build and test in the Nix sandbox: `nix flake check`
 - Run or consume the standalone driver package/app: `nix run .#sable-drive -- --bin <path> --app-id <id> --scenario <json> --out <dir>`
 - Format Nix files: `nix fmt`
+
+## Examples and review
+
+- When building or iterating on a runnable example, use the [Sable examples project skill](skills/sable-examples/SKILL.md). It covers adversarial review to a fixpoint and turning session evidence into improvements to Sable.
+- Run an example on the tabbed Sway review workspace with `nix develop -c ./scripts/sable-example typography`.
+- Start a new screen with [composition](doc/examples.md#screen-composition) and [adaptive commands](skills/sable/references/commands.md). For dense data use [rows](skills/sable/references/collections.md) and [batch actions](skills/sable/references/batch.md). Check [reading position](skills/sable/references/live-log.md) and [request order](skills/sable/references/data.md) when updates can arrive during input.
+- For a live review, `./scripts/sable-feedback watch` streams pending and new notes. See [doc/feedback.md](doc/feedback.md) for storage and resolution.
+- `list-detail` combines a scrolled inbox, a [live dialog](skills/sable/references/dialogs.md) and one draft per report. See the [review replays](doc/list-detail-review.md) for the 320×360 search and timed closure. [Column focus](skills/sable/references/list-detail.md) determines which side stays mounted after a resize.
+- Each example under `crates/sable-demo/examples/` uses only the public Sable API. Keep the [example guide](doc/examples.md) current. Each example has a matching `scripts/<name>-scenario.json` in the visual gate. Register its question and three key steps in `scripts/example-gallery`. Gate 8 writes `screenshots/examples/index.html`. `settings` combines `layout`, `actions`, `text-input` and `choices`. Shared presentation, validation and delivery choices live in `examples/support/{reminder,minutes,delivery}.rs`.
 
 ## Read before working
 
@@ -29,6 +39,7 @@ Typed keyboard-first modal GUI framework for GPUI 0.3.0 and `vim-engine-rs`.
 - Keep `#![allow(clippy::disallowed_methods, clippy::disallowed_types)]` at the `sable` crate root only, because the ban list exists to stop applications bypassing `ModalShell`.
 - Separate panes, tiles, code blocks, diffs, inputs, and table rows with tonal surfaces (`bg`, `bg_sunken`, `bg_deep`, `surface`), and reserve 1px borders for button outlines, focus rings, floating overlays, and one pane split hairline.
 - Give an action one key across the examples and the demo. Save, Review, Wrap and Narrow come from `SharedAction`, and an app binds nothing that the framework already does. `scripts/check-keys` compares every screen.
+- On a page of an example, say what state things are in, what a confirmation will change, and how to get back something hidden. The bottom bar names the keys. `scripts/check-wording` rejects a line that explains a key or calls the example a demo.
 - Register every option in `ui.radio_group`, `ui.segmented`, and `ConfirmOption::Choice` as its own spatial target (`{group}:{key}`).
 - Keep each skill entry within 2,000 bytes and each guide within 2,500. Link every guide from its own `SKILL.md` and include Rust examples in `skill_doctest`. Keep local links in `skills/sable/` self-contained. The project skill can also link to repository docs. Verify with `nix develop -c ./scripts/check-skill` and `nix develop -c cargo test -p sable --features testkit --doc`.
 - Keep docs, comments, tests, fixtures, and commits free of personal paths, email addresses, private project references, and references to plans outside the repository.

@@ -1,0 +1,17 @@
+[
+  {
+    "name": "expand",
+    "keys": "j j enter",
+    "expect": {"focused_id":"diagnosis:output", "app":{"expanded":true}, "regions_in_view":["reason","decoder"]}
+  },
+  {
+    "name": "no-scrollbar",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; swaymsg output HEADLESS-1 resolution 1440x900"],
+    "expect": {"viewport":[1440,900], "focused_id":"diagnosis:output", "focus_in_viewport":true, "regions_in_view":["reason","decoder"]}
+  },
+  {
+    "name": "wrap-after-scrollbar",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; swaymsg output HEADLESS-1 resolution 356x400"],
+    "expect": {"viewport":[356,400], "focused_id":"diagnosis:output", "focus_in_viewport":true, "app":{"expanded":true}, "regions_in_view":["reason","decoder"]}
+  }
+]

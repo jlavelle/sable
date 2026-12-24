@@ -1,0 +1,168 @@
+[
+  {
+    "name": "report",
+    "expect": {"mode": "UiNormal", "focused_id": "wrap", "focus_in_viewport": true, "app": {"wrap": true, "highlight": true, "expanded": false, "error_line": 4, "platform": 8}, "horizontal_scroll_absent": ["update"], "content_scroll_at_top": ["report"]}
+  },
+  {
+    "name": "plain",
+    "keys": ", s",
+    "expect": {"app": {"highlight": false}, "horizontal_scroll_absent": ["update"]}
+  },
+  {
+    "name": "pan",
+    "keys": ", s , w",
+    "expect": {"app": {"highlight": true, "wrap": false}, "horizontal_scroll_at_start": ["update"]}
+  },
+  {
+    "name": "announcement",
+    "keys": "j j l l",
+    "expect": {"focused_id": "scroll-x:update", "focus_in_viewport": true, "horizontal_scroll_gt": {"update": 100}}
+  },
+  {
+    "name": "end",
+    "keys": "$ l",
+    "expect": {"focused_id": "scroll-x:update", "horizontal_scroll_at_end": ["update"]}
+  },
+  {
+    "name": "start",
+    "keys": "0",
+    "expect": {"focused_id": "scroll-x:update", "horizontal_scroll_at_start": ["update"]}
+  },
+  {
+    "name": "original",
+    "keys": ", w g g j",
+    "expect": {"focused_id": "copy-original", "focus_in_viewport": true, "horizontal_scroll_absent": ["update"]}
+  },
+  {
+    "name": "copy-original",
+    "run": ["wtype", "-s", "150", "-k", "Return", "-s", "100"],
+    "expect": {"status_msg": "Copied original JSON"}
+  },
+  {
+    "name": "line-four",
+    "run": ["./scripts/check-document-copy", "original"],
+    "keys": "j",
+    "expect": {"focused_id": "diagnosis:output", "focus_in_viewport": true}
+  },
+  {
+    "name": "output",
+    "keys": "enter",
+    "expect": {"focused_id": "diagnosis:output", "focus_in_viewport": true, "app": {"expanded": true}, "status_msg": "Output shown", "regions_in_view": ["decoder"]}
+  },
+  {
+    "name": "plain-output",
+    "keys": ", w , s",
+    "expect": {"focused_id": "diagnosis:output", "focus_in_viewport": true, "app": {"expanded": true, "wrap": false, "highlight": false}, "horizontal_scroll_at_start": ["update"], "regions_in_view": ["decoder"]}
+  },
+  {
+    "name": "reflow",
+    "keys": ", w , s",
+    "expect": {"focused_id": "diagnosis:output", "focus_in_viewport": true, "app": {"expanded": true, "wrap": true, "highlight": true}, "horizontal_scroll_absent": ["update"], "regions_in_view": ["decoder"]}
+  },
+  {
+    "name": "correction",
+    "keys": "j",
+    "expect": {"focused_id": "copy-fix", "focus_in_viewport": true}
+  },
+  {
+    "name": "copy-corrected",
+    "run": ["wtype", "-s", "150", "-k", "Return", "-s", "100"],
+    "expect": {"status_msg": "Copied corrected JSON"}
+  },
+  {
+    "name": "keep-correction",
+    "run": ["./scripts/check-document-copy", "fixed"],
+    "keys": ", w",
+    "expect": {"focused_id": "copy-fix", "focus_in_viewport": true, "app": {"wrap": false}}
+  },
+  {
+    "name": "alternate-theme",
+    "keys": ", w space t t shift-g",
+    "expect": {"content_scroll_at_end": ["report"], "app": {"wrap": true}}
+  },
+  {
+    "name": "back-to-input",
+    "keys": "g g space t t",
+    "hint_for": "copy-original",
+    "activate": false,
+    "expect": {"focused_id": "copy-original", "focus_in_viewport": true}
+  },
+  {
+    "name": "read-input",
+    "keys": "ctrl-t",
+    "hint_for": "text:6",
+    "expect": {"mode": "TextCursor", "focused_id": "copy-original"}
+  },
+  {
+    "name": "yank-source",
+    "run": ["wtype", "-s", "150", "-k", "y", "-s", "100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "select-platform",
+    "run": ["./scripts/check-document-copy", "original"],
+    "keys": "j j j shift-v",
+    "expect": {"mode": "TextSelection"}
+  },
+  {
+    "name": "yank-platform",
+    "run": ["wtype", "-s", "150", "-k", "y", "-s", "100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "select-article",
+    "run": ["./scripts/check-document-copy", "platform"],
+    "keys": "ctrl-a",
+    "expect": {"mode": "TextSelection"}
+  },
+  {
+    "name": "yank-article",
+    "run": ["wtype", "-s", "150", "-k", "y", "-s", "100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "back-to-controls",
+    "run": ["./scripts/check-document-copy", "article"],
+    "keys": "ctrl-t , w , s g g",
+    "expect": {"mode": "UiNormal", "app": {"wrap": false, "highlight": false}}
+  },
+  {
+    "name": "end-of-announcement",
+    "keys": "ctrl-t",
+    "hint_for": "text:6",
+    "after_hint_keys": "j j j j j j $",
+    "expect": {"mode": "TextCursor", "horizontal_scroll_gt": {"update": 100}}
+  },
+  {
+    "name": "restore-column",
+    "keys": "k j v 0",
+    "expect": {"mode": "TextSelection"}
+  },
+  {
+    "name": "yank-announcement",
+    "run": ["wtype", "-s", "150", "-k", "y", "-s", "100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "restore-focus",
+    "run": ["./scripts/check-document-copy", "announcement"],
+    "keys": "ctrl-t , s , w",
+    "expect": {"mode": "UiNormal", "focused_id": "copy-original", "focus_in_viewport": true, "app": {"wrap": true, "highlight": true}, "horizontal_scroll_absent": ["update"]}
+  },
+  {
+    "name": "hide-output",
+    "keys": "j enter",
+    "expect": {"app": {"expanded": false}, "focused_id": "diagnosis:output", "focus_in_viewport": true}
+  },
+  {
+    "name": "copy-whole-correction",
+    "run": ["wtype", "-s", "150", "-k", "comma", "-s", "90", "-k", "y", "-s", "100"],
+    "expect": {"status_msg": "Copied corrected JSON"}
+  },
+  {
+    "name": "read-again",
+    "run": ["./scripts/check-document-copy", "fixed"],
+    "keys": "g g",
+    "expect": {"content_scroll_at_top": ["report"]}
+  }
+]

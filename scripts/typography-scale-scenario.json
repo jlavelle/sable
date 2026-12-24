@@ -1,0 +1,34 @@
+[
+  {
+    "name": "one-x",
+    "keys": ", d , r",
+    "expect": {"viewport": [600, 450], "display_scale": 1, "app": {"view": "fit", "file": 1, "expanded": true}}
+  },
+  {
+    "name": "two-x",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "1200x900", "scale", "2"],
+    "expect": {"viewport": [600, 450], "display_scale": 2, "app": {"file": 1, "expanded": true}}
+  },
+  {
+    "name": "two-x-text",
+    "keys": "ctrl-+ ctrl-+ ctrl-+",
+    "expect": {"zoom_percent": 130, "display_scale": 2, "app": {"file": 1, "expanded": true}}
+  },
+  {
+    "name": "one-x-text",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "600x450", "scale", "1"],
+    "expect": {"zoom_percent": 130, "display_scale": 1, "app": {"file": 1, "expanded": true}}
+  },
+  {
+    "name": "code-end",
+    "keys": "ctrl-0",
+    "hint_for": "view:scale",
+    "after_hint_keys": "shift-g",
+    "expect": {"viewport": [600, 450], "display_scale": 1, "content_scroll_at_end": ["scale"], "regions_in_view": ["Code"]}
+  },
+  {
+    "name": "code-end-two-x",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "1200x900", "scale", "2"],
+    "expect": {"viewport": [600, 450], "display_scale": 2, "content_scroll_at_end": ["scale"], "regions_in_view": ["Code"]}
+  }
+]

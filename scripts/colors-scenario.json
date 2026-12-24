@@ -1,0 +1,99 @@
+[
+  {
+    "name": "updates",
+    "expect": {"focused_id": "updates:row:ic109", "app": {"view": "updates", "emphasis": 0, "open": "ir16", "dots": false}, "regions_in_view": ["detail"]}
+  },
+  {
+    "name": "independent-states",
+    "keys": "k x j",
+    "expect": {"focused_id": "updates:row:ic109", "app": {"open": "ir16"}, "selection_counts": {"updates": 1}, "regions_in_view": ["detail"]}
+  },
+  {
+    "name": "failed-open-marked-focused",
+    "keys": "j enter x",
+    "expect": {"focused_id": "updates:row:ic108", "selection_counts": {"updates": 2}, "app": {"open": "ic108", "emphasis": 0}, "regions_in_view": ["detail"]}
+  },
+  {
+    "name": "emphasize-selection",
+    "keys": ", p",
+    "expect": {"focused_id": "updates:row:ic108", "selection_counts": {"updates": 2}, "app": {"open": "ic108", "emphasis": 1}}
+  },
+  {
+    "name": "emphasize-failure",
+    "keys": ", p",
+    "expect": {"focused_id": "updates:row:ic108", "selection_counts": {"updates": 2}, "app": {"open": "ic108", "emphasis": 2}}
+  },
+  {
+    "name": "restore-status",
+    "keys": ", p",
+    "expect": {"focused_id": "updates:row:ic108", "selection_counts": {"updates": 2}, "app": {"open": "ic108", "emphasis": 0}}
+  },
+  {
+    "name": "new-range",
+    "keys": "v k",
+    "expect": {"focused_id": "updates:row:ic109", "selection_counts": {"updates": 2}, "visual_range": ["ic109", "ic108"]}
+  },
+  {
+    "name": "cancel-range",
+    "keys": "escape , s",
+    "expect": {"selection_counts": {"updates": 2}, "visual_range": [], "app": {"open": "ic108", "dots": true}}
+  },
+  {
+    "name": "keep-range",
+    "keys": "v j enter",
+    "expect": {"focused_id": "updates:row:ic108", "selection_counts": {"updates": 3}, "visual_range": [], "app": {"open": "ic108"}}
+  },
+  {
+    "name": "switch-theme",
+    "keys": "space t t",
+    "expect": {"focused_id": "updates:row:ic108", "selection_counts": {"updates": 3}, "app": {"open": "ic108"}, "regions_in_view": ["detail"]}
+  },
+  {
+    "name": "filtered-marks",
+    "keys": "space t t : f i l t e r space 1 0 9 enter v k escape",
+    "expect": {"mode": "UiNormal", "focused_id": "updates:row:ic109", "selection_counts": {"updates": 3}, "table_rows": {"updates": 1}, "regions_in_view": ["detail", "filter"], "targets_include": ["clear-filter"]}
+  },
+  {
+    "name": "copy-match",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -k y -s 90 -k y -s 120"],
+    "expect": {"selection_counts": {"updates": 3}, "table_rows": {"updates": 1}}
+  },
+  {
+    "name": "empty-filter",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wl-paste --no-newline | cmp - <(printf %s '07:13  IC 109  Chur  Delayed')"],
+    "keys": "escape : f i l t e r space z z z enter",
+    "expect": {"table_rows": {"updates": 0}, "targets_include": ["clear-filter"], "regions_in_view": ["filter"], "app": {"open": "ic108"}}
+  },
+  {
+    "name": "restore-trains",
+    "keys": ":  f i l t e r space c l e a r enter",
+    "expect": {"table_rows": {"updates": 4}, "targets_exclude": ["clear-filter"], "app": {"open": "ic108"}, "regions_in_view": ["detail"]}
+  },
+  {
+    "name": "roles",
+    "hint_for": "view:roles",
+    "expect": {"app": {"view": "roles"}, "targets_include": ["copy-colors"]}
+  },
+  {
+    "name": "last-role",
+    "hint_for": "copy-colors",
+    "after_hint_keys": "shift-g enter",
+    "activate": false,
+    "expect": {"focused_id": "copy-colors", "content_scroll_at_end": ["roles"], "status_msg": "Copied theme colors"}
+  },
+  {
+    "name": "contrast",
+    "hint_for": "view:contrast",
+    "expect": {"app": {"view": "contrast", "base": "pane"}}
+  },
+  {
+    "name": "marked",
+    "hint_for": "base:marked",
+    "expect": {"app": {"base": "marked"}, "focused_id": "base:marked"}
+  },
+  {
+    "name": "focus-tint",
+    "keys": "shift-g , f",
+    "expect": {"focused_id": "base:marked", "app": {"focus_fill": true}, "content_scroll_at_end": ["contrast"]}
+  }
+]

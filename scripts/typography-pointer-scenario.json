@@ -1,0 +1,50 @@
+[
+  {
+    "name": "select",
+    "hint_for": "notice:details",
+    "activate": false,
+    "after_hint_keys": "ctrl-t v w e",
+    "expect": {"viewport":[400,520], "mode":"TextSelection"}
+  },
+  {
+    "name": "show-help",
+    "keys": "?",
+    "expect": {"mode":"TextSelection","status_msg":"Esc back to text"}
+  },
+  {
+    "name": "dismiss-over-text",
+    "double_click_at": [168,285],
+    "expect": {"mode":"TextSelection"}
+  },
+  {
+    "name": "copy",
+    "run": ["wtype", "-s", "100", "-M", "ctrl", "-k", "c", "-m", "ctrl", "-s", "120"]
+  },
+  {
+    "name": "verify-phrase",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; timeout 2 wl-paste --no-newline | cmp - <(printf %s 'View platform')"]
+  },
+  {
+    "name": "select-word",
+    "double_click_at": [168,285],
+    "expect": {"mode":"TextSelection"}
+  },
+  {
+    "name": "copy-word",
+    "run": ["wtype", "-s", "100", "-M", "ctrl", "-k", "c", "-m", "ctrl", "-s", "120"]
+  },
+  {
+    "name": "verify-word",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; timeout 2 wl-paste --no-newline | cmp - <(printf %s '18')"]
+  },
+  {
+    "name": "leave-text",
+    "keys": "ctrl-t",
+    "expect": {"mode":"UiNormal","focused_id":"notice:details"}
+  },
+  {
+    "name": "drag-out-of-link",
+    "drag": ["notice:details", [150,330]],
+    "expect": {"mode":"TextSelection","app":{"details":false}}
+  }
+]

@@ -199,4 +199,23 @@ finally:
 
 scenarios = sorted(scripts.glob("*-scenario.json"))
 steps = sum(len(driver["read_scenario"](p)) for p in scenarios)
+suite = runpy.run_path(str(scripts / "check-examples"))
+gallery = suite["gallery"]["examples"]
+examples = {p.stem for p in (scripts.parent / "crates/sable-demo/examples").glob("*.rs")}
+assert examples == gallery.keys(), f"Examples and gallery differ: {examples ^ gallery.keys()}"
+assert (suite["small"] | suite["extra"].keys()) <= examples
+cases = list(suite["replays"](gallery))
+tours = {p.name.removesuffix("-scenario.json") for p in scenarios} - {"demo"}
+scheduled = {case.tour for case in cases}
+assert tours == scheduled, f"Scenarios and visual checks differ: {tours ^ scheduled}"
+assert len({case.folder for case in cases}) == len(cases), "Replays would overwrite one another"
+for case in cases:
+    flags = list(case.flags())
+    if case.name in ("settings", "data-states"):
+        assert ("--arg=--manual" in flags) == (case.variant != "worker"), case
+    assert ("--light" in flags) == (case.theme == "light"), case
+for name, (_, moments) in gallery.items():
+    tour = driver["read_scenario"](scripts / f"{name}-scenario.json")
+    keys = [key for key, _, _ in moments]
+    assert len(keys) == len(set(keys)) == 3 and set(keys) <= {step["name"] for step in tour}, name
 print(f"PASS: driver rejects invalid checks, limits reports and recognizes {steps} steps in {len(scenarios)} scenarios")

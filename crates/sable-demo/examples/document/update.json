@@ -1,0 +1,8 @@
+{
+  "train": "IC 108",
+  "departure": "07:18",
+  "platform": "8",
+  "delayMinutes": 6,
+  "confirmed": true,
+  "announcement": "The train to Basel SBB now leaves from platform 8. Use the west footbridge to reach the new platform."
+}

@@ -56,6 +56,7 @@ def check_skill(root, link_scope):
 
 standalone = repo / "skills/sable"
 count = check_skill(standalone, standalone)
+count += check_skill(repo / "skills/sable-examples", repo)
 if errors:
     sys.exit("\n".join(errors))
 print(f"Skill size, links and Rust example coverage checked in {count} pages.")

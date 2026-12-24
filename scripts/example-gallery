@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Index the native example captures from check-ax-gates. No server needed."""
+
+import json
+import re
+import struct
+from pathlib import Path
+
+scripts = Path(__file__).resolve().parent
+shots = scripts.parent / "screenshots"
+sizes = ["400x520", "600x450", "640x360", "1440x900"]
+themes = ["dark", "light"]
+
+# A question and three moments where the answer should be visible.
+examples = {
+    "typography": ("What survives a line break?", [
+        ("article", "Read the report", "Follow the title, byline and paragraphs at different widths."),
+        ("overflow", "Find the file", "Compare the two shortened names. Which one still identifies Basel?"),
+        ("focus-link", "Follow the link", "The ring surrounds the link alone. Which words would Enter act on?"),
+    ]),
+    "colors": ("Which train would Enter open?", [
+        ("independent-states", "Separate the cues", "Compare the ring, check marks, status words and Open label."),
+        ("failed-open-marked-focused", "Combine all four", "IC 108 is open and marked. Its failed status carries the strongest color."),
+        ("filtered-marks", "Narrow the list", "Only IC 109 matches. Two marks are hidden and the detail still shows IC 108."),
+    ]),
+    "surfaces": ("Which parts belong together?", [
+        ("anatomy", "Find the editor", "Look for the announcement field and the raised preview inside its card."),
+        ("spacing-only", "Remove the fills", "The gaps stay put. Can you still identify the group?"),
+        ("floating-layer", "Open a dialog", "The dimmed page stays in place. Close has keyboard focus."),
+    ]),
+    "document": ("Why did the board reject the update?", [
+        ("report", "Read the source", "Find the highlighted line in the wrapped JSON."),
+        ("output", "Inspect line 4", "The decoder expects a number. The quotes make 8 a string."),
+        ("correction", "Check the change", "The diff removes just the quotes. Copy keeps the full document."),
+    ]),
+}
+
+
+def read_example(name, question, moments):
+    steps = [step["name"] for step in json.loads((scripts / f"{name}-scenario.json").read_text())]
+    if len(set(steps)) != len(steps) or any(not re.fullmatch(r"[\w-]+", key) for key in steps):
+        raise ValueError(f"{name} needs unique step names using letters, digits, underscores or hyphens")
+    for key, _, _ in moments:
+        if key not in steps:
+            raise ValueError(f"Missing gallery step {name}/{key}")
+    # A scenario can switch themes. Index by the theme actually painted.
+    frames = {}
+    for size in sizes:
+        width, height = map(int, size.split("x"))
+        for start in themes:
+            base = shots / f"{name}-{size}-{start}"
+            report = json.loads((base / "report.json").read_text())
+            if [row["name"] for row in report] != steps:
+                raise ValueError(f"Incomplete or outdated report in {base}")
+            for i, row in enumerate(report, 1):
+                filename = f"{i:02}-{row['name']}.png"
+                path = base / filename
+                drawn = [round(side * row["zoom_percent"] / 100) for side in row["viewport"]]
+                if (row["step"] != i or drawn != [width, height]
+                        or row["display_scale"] != 1 or not row["invariants_ok"]
+                        or row["expect_errors"] or Path(row["png"]).name != filename):
+                    raise ValueError(f"Check the reported state of {path}")
+                with path.open("rb") as file:
+                    header = file.read(24)
+                if header[:8] != b"\x89PNG\r\n\x1a\n" or header[16:] != struct.pack(">II", width, height):
+                    raise ValueError(f"Unexpected PNG or size at {path}")
+                theme = row["theme"].removeprefix("nebula-")
+                if theme not in themes:
+                    raise ValueError(f"Unknown theme in {path}")
+                bucket = frames.setdefault(f"{size}-{theme}", {})
+                if row["name"] in bucket:
+                    raise ValueError(f"Duplicate {theme} capture for {path}")
+                bucket[row["name"]] = f"../{base.name}/{filename}"
+    return dict(question=question, moments=moments, steps=steps, frames=frames)
+
+
+if __name__ == "__main__":
+    data = {key: read_example(key, *spec) for key, spec in examples.items()}
+    manifest = json.dumps(dict(sizes=sizes, examples=data), ensure_ascii=False).replace("<", "\\u003c")
+    template = (scripts / "example-gallery.html").read_text()
+    index = shots / "examples" / "index.html"
+    index.parent.mkdir(exist_ok=True)
+    index.write_text(template.replace("/* CAPTURES */", manifest))
+    count = sum(len(t["steps"]) * len(sizes) * len(themes) for t in data.values())
+    print(f"Indexed {count} native captures in {index}")

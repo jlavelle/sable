@@ -1,0 +1,51 @@
+[
+  {
+    "name": "fitted-article",
+    "expect": {"viewport": [1440, 900], "focused_id": "view:article", "targets_exclude": ["scroll:article"]}
+  },
+  {
+    "name": "skip-fitted-body",
+    "keys": "j",
+    "expect": {"focused_id": "view:article", "targets_exclude": ["scroll:article"]}
+  },
+  {
+    "name": "shorter",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "820x520"],
+    "expect": {"viewport": [820, 520], "focused_id": "view:article", "targets_include": ["scroll:article"]}
+  },
+  {
+    "name": "focus-scrollbar",
+    "keys": "j",
+    "expect": {"focused_id": "scroll:article", "content_scroll_at_top": ["article"]}
+  },
+  {
+    "name": "scroll-article",
+    "keys": "j",
+    "expect": {"focused_id": "scroll:article", "content_scroll_gt": {"article": 40}}
+  },
+  {
+    "name": "grow-while-reading",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "1440x900"],
+    "expect": {"viewport": [1440, 900], "focused_id": "view:article", "targets_exclude": ["scroll:article"]}
+  },
+  {
+    "name": "wrapped-toolbar",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "400x520"],
+    "expect": {"viewport": [400, 520], "focused_id": "view:article", "targets_include": ["scroll:article"]}
+  },
+  {
+    "name": "narrow-reading",
+    "keys": "j j",
+    "expect": {"focused_id": "scroll:article", "content_scroll_at_top": ["article"]}
+  },
+  {
+    "name": "narrow-down",
+    "keys": "j",
+    "expect": {"focused_id": "scroll:article", "content_scroll_gt": {"article": 40}}
+  },
+  {
+    "name": "narrow-back",
+    "keys": "k k k",
+    "expect": {"focused_id": "view:article", "content_scroll_at_top": ["article"]}
+  }
+]

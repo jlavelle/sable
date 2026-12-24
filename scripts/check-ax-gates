@@ -35,6 +35,7 @@ nix develop "$REPO_ROOT" -c cargo test --manifest-path "$MANIFEST" --doc
 
 echo "==> [6/8] one key for each action across the examples and the demo"
 "$REPO_ROOT/scripts/check-keys" "$KEYS"
+"$REPO_ROOT/scripts/check-wording" "$KEYS"
 
 echo "==> [7/8] ./scripts/check-compile-fail"
 "$REPO_ROOT/scripts/check-compile-fail"
@@ -43,5 +44,7 @@ echo "==> [8/8] headless Sway: sable-drive --scenario demo-scenario.json --out s
 nix develop "$REPO_ROOT" -c cargo build --manifest-path "$MANIFEST" -p sable-demo
 nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/headless-sway" "$REPO_ROOT/scripts/sable-drive" --scenario "$REPO_ROOT/scripts/demo-scenario.json" --out "$REPO_ROOT/screenshots/sable-demo"
 
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/check-examples"
+nix develop "$REPO_ROOT" -c "$REPO_ROOT/scripts/example-gallery"
 
 echo "ALL 8/8 SABLE AX & QUALITY GATES PASSED!"

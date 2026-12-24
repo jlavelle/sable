@@ -1,0 +1,109 @@
+[
+  {
+    "name": "anatomy",
+    "expect": {"focused_id": "dialog", "focus_in_viewport": true, "overlays": [], "app": {"view": "anatomy", "fills": true}, "targets_include": ["message", "fills"], "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "spacing-only",
+    "keys": ", f",
+    "expect": {"focused_id": "dialog", "focus_in_viewport": true, "overlays": [], "app": {"fills": false}, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "floating-layer",
+    "keys": ", f enter",
+    "expect": {"focused_id": "custom:close", "focus_in_viewport": true, "overlays": ["anatomy-dialog"], "targets_exclude": ["message", "dialog", "fills"], "regions_in_view": ["dialog-layers"]}
+  },
+  {
+    "name": "return-to-dialog-button",
+    "keys": "escape",
+    "expect": {"focused_id": "dialog", "focus_in_viewport": true, "overlays": []}
+  },
+  {
+    "name": "edit-announcement",
+    "keys": "k shift-a",
+    "expect": {"mode": "VimEdit", "focused_id": "message", "focus_in_viewport": true, "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "long-announcement",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 150 -d 3 ' Please use the north exit. The south passage is closed until noon.' -s 150"],
+    "expect": {"mode": "VimEdit", "focused_id": "message", "focus_in_viewport": true, "mode_badge": "INSERT", "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "preview",
+    "keys": "escape enter",
+    "expect": {"mode": "UiNormal", "app": {"edited": true}, "focused_id": "message", "focus_in_viewport": true, "regions_in_view": ["preview"]}
+  },
+  {
+    "name": "grouped",
+    "hint_for": "view:grouping",
+    "expect": {"app": {"view": "tiles"}, "targets_include": ["review"]}
+  },
+  {
+    "name": "nested",
+    "hint_for": "review",
+    "activate": false,
+    "after_hint_keys": ", p",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "app": {"view": "inset"}}
+  },
+  {
+    "name": "ungrouped",
+    "keys": ", p",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "app": {"view": "plain"}}
+  },
+  {
+    "name": "inspect",
+    "keys": ", p , i",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "app": {"view": "tiles", "layers": true}}
+  },
+  {
+    "name": "inspect-dialog-colors",
+    "keys": "shift-g",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "content_scroll_at_end": ["workspace"]}
+  },
+  {
+    "name": "held-enter",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 120 -P Return -s 850 -p Return -s 120"],
+    "expect": {"overlays": ["dispatch"], "focused_id": "confirm:accept", "focus_in_viewport": true, "app": {"sent": false, "board": 4}}
+  },
+  {
+    "name": "cancel-focus",
+    "keys": "tab",
+    "expect": {"overlays": ["dispatch"], "focused_id": "confirm:cancel", "focus_in_viewport": true, "app": {"sent": false, "board": 4}}
+  },
+  {
+    "name": "cancel",
+    "keys": "enter",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "overlays": [], "app": {"sent": false, "board": 4}, "content_scroll_at_end": ["workspace"]}
+  },
+  {
+    "name": "reverse-tab",
+    "keys": "enter shift-tab",
+    "expect": {"overlays": ["dispatch"], "focused_id": "confirm:cancel", "focus_in_viewport": true, "app": {"sent": false, "board": 4}}
+  },
+  {
+    "name": "esc",
+    "keys": "escape",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "overlays": [], "app": {"sent": false, "board": 4}}
+  },
+  {
+    "name": "review",
+    "keys": "enter",
+    "expect": {"overlays": ["dispatch"], "focused_id": "confirm:accept", "focus_in_viewport": true, "app": {"sent": false, "board": 4}}
+  },
+  {
+    "name": "send",
+    "keys": "enter",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "overlays": [], "app": {"sent": true, "board": 8}, "content_scroll_at_top": ["workspace"]}
+  },
+  {
+    "name": "reset",
+    "keys": "shift-g enter",
+    "expect": {"focused_id": "review", "focus_in_viewport": true, "overlays": [], "app": {"sent": false, "board": 4}, "content_scroll_at_top": ["workspace"]}
+  },
+  {
+    "name": "restore-anatomy",
+    "keys": ", i",
+    "hint_for": "view:anatomy",
+    "expect": {"app": {"view": "anatomy", "edited": true}, "focused_id": "view:anatomy"}
+  }
+]

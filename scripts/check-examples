@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Build and replay selected examples or the whole visual suite in the dev shell."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from typing import NamedTuple
+
+
+scripts = Path(__file__).resolve().parent
+root = scripts.parent
+gallery = runpy.run_path(str(scripts / "example-gallery"))
+
+# Extra replays run in both appearances unless they change the display scale.
+small = set()
+extra = {
+    "typography": {"1440x900": ["focus"], "400x520": ["pointer"], "1000x700": ["text"]},
+    "document": {"400x520": ["reflow"]},
+}
+
+
+class Replay(NamedTuple):
+    name: str
+    size: str
+    theme: str
+    variant: str = ""
+
+    @property
+    def tour(self):
+        return f"{self.name}-{self.variant}" if self.variant else self.name
+
+    @property
+    def folder(self):
+        if self.tour == "typography-scale":
+            return "typography-display-scale"
+        return f"{self.name}-{self.variant or self.size}-{self.theme}"
+
+    def flags(self):
+        if self.theme == "light":
+            yield "--light"
+        if self.name in ("settings", "data-states") and self.variant != "worker":
+            yield "--arg=--manual"
+        if self.name == "typography":
+            if self.variant in ("text", "pointer"):
+                yield "--arg=--inline"
+            if self.variant == "scale":
+                yield "--arg=--fit"
+
+
+def replays(names):
+    for theme in gallery["themes"]:
+        for name in names:
+            for size in gallery["sizes"]:
+                yield Replay(name, size, theme)
+            if name in small:
+                yield Replay(name, "320x360", theme)
+            for size, variants in extra.get(name, {}).items():
+                for variant in variants:
+                    yield Replay(name, size, theme, variant)
+    if "typography" in names:
+        yield Replay("typography", "600x450", "dark", "scale")
+
+
+def drive(case, out):
+    dest = out / case.folder
+    dest.mkdir(exist_ok=True, parents=True)
+    cmd = [
+        scripts / "headless-sway", scripts / "sable-drive", "--example", case.name,
+        "--scenario", scripts / f"{case.tour}-scenario.json", "--resolution", case.size,
+        *case.flags(), "--out", dest,
+    ]
+    env = os.environ.copy()
+    if case.tour == "choices-pointer":
+        # Exercise socket setup under a long nested review path.
+        env["TMPDIR"] = str(dest)
+    result = subprocess.run(cmd, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(f"==> {case.folder}\n{result.stdout.decode(errors='replace')}", end="", flush=True)
+    if result.returncode:
+        return dest
+    if case.variant in ("caret", "pin"):
+        check = subprocess.run([sys.executable, scripts / f"check-{case.variant}", dest])
+        if check.returncode:
+            return dest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("names", nargs="*", help="Cargo example names. Default is all examples.")
+    parser.add_argument("--out", type=Path, default=gallery["shots"])
+    parser.add_argument("--jobs", type=int, default=os.getenv("SABLE_VISUAL_JOBS", "1"),
+                        help="Maximum simultaneous private Sway sessions (default 1)")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    names = list(dict.fromkeys(args.names or gallery["examples"]))
+    for name in names:
+        if name not in gallery["examples"]:
+            parser.error(f"Unknown example {name}")
+    flags = [arg for name in names for arg in ("--example", name)]
+    subprocess.run(["cargo", "build", "-p", "sable-demo", *flags], cwd=root, check=True)
+    out = args.out.resolve()
+    cases = list(replays(names))
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        failed = [dest for dest in pool.map(lambda case: drive(case, out), cases) if dest]
+    if failed:
+        paths = "\n".join(map(str, failed))
+        raise SystemExit(f"{len(failed)} of {len(cases)} replays failed. See\n{paths}")
+    print(f"Passed {len(cases)} replays for {len(names)} examples in {out}")
+
+
+if __name__ == "__main__":
+    main()

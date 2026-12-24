@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Reject lines in the examples that call them a demo or explain a key.
+
+Pass the directory that check-tests filled. The bottom bar already names the
+keys, so a page says only what state things are in.
+"""
+import json
+from pathlib import Path
+import re
+import sys
+
+DEMO = (r"\b(demo|simulat\w*)\b", "calls itself a demo")
+FORBIDDEN = [
+    DEMO,
+    (r"\b(Esc|Enter|Tab|Ctrl\+\w)\b.*\b(to|twice|cancels|chooses|opens|returns|pastes)\b", "explains a key"),
+    (r"\b(press|click|double-click|drag)\b.*\b(to|for)\b", "explains a control"),
+]
+
+
+def problems(lines):
+    found = set()
+    for line in lines:
+        # The status bar is where the shell names keys.
+        for pattern, reason in FORBIDDEN if "text" in line else [DEMO]:
+            text = line.get("text") or line.get("status", "")
+            if re.search(pattern, text, re.I):
+                found.add(f"{line['screen']}: “{text}” {reason}.")
+    return sorted(found)
+
+
+def read(directory):
+    # The demo app is a catalogue and says so.
+    paths = [p for p in Path(directory).glob("*.jsonl") if not p.name.startswith("sable_demo-")]
+    entries = [json.loads(line) for path in paths for line in path.open()]
+    lines = [entry for entry in entries if "text" in entry or "status" in entry]
+    if not lines:
+        sys.exit(f"No text was recorded in {directory}.")
+    return lines
+
+
+def self_test():
+    def check(text, wrong):
+        assert bool(problems([{"screen": "Notes", "text": text}])) == wrong, text
+
+    for text in ["Simulated save in 4 s", "Demo   ·   This run only", "Esc twice to finish",
+                 "Click a box to add or remove a mark", "Double-click a departure for details"]:
+        check(text, True)
+    for text in ["Fail save", "Saving…", "Clear the filters to show this report.", "Enter a message"]:
+        check(text, False)
+    assert not problems([{"screen": "Notes", "status": "Enter to type"}])
+    assert problems([{"screen": "Notes", "status": "Posted in demo"}])
+
+
+self_test()
+found = problems(read(sys.argv[1]))
+if found:
+    sys.exit("\n".join(found))
+print("No example calls itself a demo or explains a key.")

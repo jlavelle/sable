@@ -1,0 +1,195 @@
+[
+  {
+    "name": "article",
+    "expect": {"mode": "UiNormal", "focused_id": "view:article", "app": {"view": "article"}, "content_scroll_at_top": ["article"]}
+  },
+  {
+    "name": "article-end",
+    "keys": "shift-g",
+    "expect": {"content_scroll_at_end": ["article"], "regions_in_view": ["follow-up"]}
+  },
+  {
+    "name": "focus-without-activation",
+    "keys": "l",
+    "expect": {"focused_id": "view:scale", "app": {"view": "article"}, "content_scroll_at_end": ["article"]}
+  },
+  {
+    "name": "type-scale",
+    "keys": "enter",
+    "expect": {"focused_id": "view:scale", "app": {"view": "scale"}, "content_scroll_at_top": ["scale"], "targets_include": ["fonts"]}
+  },
+  {
+    "name": "scale-last-line",
+    "keys": "shift-g",
+    "expect": {"content_scroll_at_end": ["scale"], "regions_in_view": ["Code"]}
+  },
+  {
+    "name": "restore-article",
+    "keys": "h x",
+    "expect": {"focused_id": "view:article", "app": {"view": "article"}, "content_scroll_at_end": ["article"], "regions_in_view": ["follow-up"]}
+  },
+  {
+    "name": "restore-code",
+    "keys": "l enter",
+    "expect": {"app": {"view": "scale"}, "content_scroll_at_end": ["scale"], "regions_in_view": ["Code"]}
+  },
+  {
+    "name": "same-words",
+    "keys": "g g , t",
+    "expect": {"app": {"same_words": true}, "content_scroll_at_top": ["scale"]}
+  },
+  {
+    "name": "font-details",
+    "keys": ", t , f",
+    "expect": {"app": {"fonts": true}}
+  },
+  {
+    "name": "mono-advances",
+    "keys": "shift-g",
+    "expect": {"content_scroll_at_end": ["scale"], "regions_in_view": ["Code"]}
+  },
+  {
+    "name": "overflow",
+    "hint_for": "view:fit",
+    "expect": {"app": {"view": "fit", "file": 0}, "content_scroll_at_top": ["fit"]}
+  },
+  {
+    "name": "other-departure",
+    "keys": ", d , r",
+    "expect": {"app": {"file": 1, "expanded": true}, "regions_in_view": ["full-name"]}
+  },
+  {
+    "name": "file-at-130",
+    "run": ["wtype", "-s", "120", "-M", "ctrl", "-k", "plus", "-k", "plus", "-k", "plus", "-m", "ctrl", "-s", "120"],
+    "keys": "ctrl-d",
+    "expect": {"zoom_percent": 130, "app": {"file": 1, "expanded": true}, "content_scroll_gt": {"fit": 0}}
+  },
+  {
+    "name": "source",
+    "keys": "ctrl-0 shift-g",
+    "expect": {"zoom_percent": 100, "app": {"wrap": false}, "horizontal_scroll_at_start": ["lookup"], "content_scroll_at_end": ["fit"], "regions_in_view": ["long-source"]}
+  },
+  {
+    "name": "pan-right",
+    "hint_for": "scroll-x:lookup",
+    "activate": false,
+    "after_hint_keys": "l l",
+    "expect": {"focused_id": "scroll-x:lookup", "horizontal_scroll_gt": {"lookup": 100}, "regions_in_view": ["long-source"]}
+  },
+  {
+    "name": "soft-wrap",
+    "keys": "g g , w",
+    "expect": {"app": {"wrap": true}, "horizontal_scroll_absent": ["lookup"], "regions_in_view": ["long-source"]}
+  },
+  {
+    "name": "wrapped-end",
+    "keys": "shift-g",
+    "expect": {"content_scroll_at_end": ["fit"], "regions_in_view": ["long-source"]}
+  },
+  {
+    "name": "inline",
+    "hint_for": "view:inline",
+    "expect": {"app": {"view": "inline"}, "content_scroll_at_top": ["inline"], "targets_include": ["notice:details"]}
+  },
+  {
+    "name": "focus-link",
+    "hint_for": "notice:details",
+    "activate": false,
+    "expect": {"focused_id": "notice:details", "app": {"details": false}}
+  },
+  {
+    "name": "follow-link",
+    "keys": "enter",
+    "expect": {"focused_id": "notice:details", "app": {"details": true}}
+  },
+  {
+    "name": "weights-and-baseline",
+    "keys": "enter shift-g",
+    "expect": {"app": {"details": false}, "content_scroll_at_end": ["inline"]}
+  },
+  {
+    "name": "unicode-fonts",
+    "hint_for": "view:unicode",
+    "expect": {"app": {"view": "unicode", "fonts": true}, "content_scroll_at_top": ["unicode"]}
+  },
+  {
+    "name": "mixed-direction",
+    "keys": "ctrl-f",
+    "expect": {"content_scroll_gt": {"unicode": 0}}
+  },
+  {
+    "name": "graphemes",
+    "keys": "ctrl-f",
+    "expect": {"content_scroll_gt": {"unicode": 0}}
+  },
+  {
+    "name": "narrow-unicode",
+    "keys": ", n",
+    "expect": {"app": {"wrap_scripts": true}}
+  },
+  {
+    "name": "cluster-breaks",
+    "keys": "ctrl-f",
+    "expect": {"content_scroll_gt": {"unicode": 0}}
+  },
+  {
+    "name": "unicode-end",
+    "keys": "shift-g",
+    "expect": {"content_scroll_at_end": ["unicode"]}
+  },
+  {
+    "name": "board",
+    "hint_for": "view:layout",
+    "expect": {"app": {"view": "layout", "updated": false}, "content_scroll_at_top": ["layout"]}
+  },
+  {
+    "name": "board-update",
+    "keys": "shift-g , u",
+    "expect": {"app": {"updated": true}}
+  },
+  {
+    "name": "board-at-130",
+    "keys": "ctrl-+ ctrl-+ ctrl-+ ctrl-d",
+    "expect": {"zoom_percent": 130, "app": {"updated": true}}
+  },
+  {
+    "name": "leading",
+    "keys": "ctrl-0 , n ctrl-f",
+    "expect": {"app": {"narrow": true}, "content_scroll_gt": {"layout": 0}}
+  },
+  {
+    "name": "paragraphs",
+    "keys": "ctrl-d",
+    "expect": {"app": {"compact": false}}
+  },
+  {
+    "name": "tight-spacing",
+    "keys": "g g , p",
+    "expect": {"content_scroll_gt": {"layout": 0}, "app": {"compact": true, "narrow": true}}
+  },
+  {
+    "name": "text-states",
+    "keys": "shift-g",
+    "expect": {"content_scroll_at_end": ["layout"]}
+  },
+  {
+    "name": "help",
+    "keys": "?",
+    "expect": {"overlays": ["help"]}
+  },
+  {
+    "name": "help-end",
+    "keys": "shift-g",
+    "expect": {"overlays": ["help"], "content_scroll_at_end": ["help:nav"]}
+  },
+  {
+    "name": "local-shortcuts",
+    "hint_for": "help:tab:local",
+    "expect": {"overlays": ["help"], "content_scroll_at_top": ["help:local"]}
+  },
+  {
+    "name": "restore-board",
+    "keys": "escape",
+    "expect": {"overlays": [], "app": {"updated": true}, "content_scroll_at_end": ["layout"]}
+  }
+]

@@ -1,0 +1,113 @@
+[
+  {
+    "name": "caret",
+    "run": ["bash", "-ec", "test \"$SABLE_HEADLESS_SWAY\" = 1; wtype -s 200 -M ctrl -k t -m ctrl -s 100"],
+    "expect": {"viewport": [1000, 700], "mode": "TextCursor", "focused_id": "view:inline"}
+  },
+  {
+    "name": "jump-labels",
+    "keys": "f",
+    "expect": {"mode": "TextHint", "hints_min": 12}
+  },
+  {
+    "name": "semibold",
+    "keys": "escape",
+    "hint_for": "text:7",
+    "after_hint_keys": "w v $",
+    "expect": {"mode": "TextSelection", "app": {"details": false}}
+  },
+  {
+    "name": "keys",
+    "keys": "?",
+    "expect": {"mode": "TextSelection", "status_msg": "Esc back to text"}
+  },
+  {
+    "name": "copy-label",
+    "run": ["wtype", "-s", "150", "-k", "Escape", "-s", "100", "-k", "y", "-s", "100"],
+    "expect": {"mode": "TextCursor", "status_msg": "Copied text · Esc exit · v select", "focused_id": "view:inline"}
+  },
+  {
+    "name": "first-of-label",
+    "run": ["bash", "-ec", "test \"$(wl-paste --no-newline)\" = Semibold; wtype -s 150 -k v -s 80 -k y -s 100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "sample",
+    "run": ["bash", "-ec", "test \"$(wl-paste --no-newline)\" = S"],
+    "hint_for": "text:8",
+    "after_hint_keys": "v e",
+    "expect": {"mode": "TextSelection"}
+  },
+  {
+    "name": "copy-sample",
+    "run": ["wtype", "-s", "150", "-M", "ctrl", "-k", "c", "-m", "ctrl", "-s", "100"],
+    "expect": {"mode": "TextCursor", "status_msg": "Copied text · Esc exit · v select"}
+  },
+  {
+    "name": "first-of-sample",
+    "run": ["bash", "-ec", "test \"$(wl-paste --no-newline)\" = Platform; wtype -s 150 -k v -s 80 -k y -s 100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "focus-link",
+    "run": ["bash", "-ec", "test \"$(wl-paste --no-newline)\" = P"],
+    "keys": "escape",
+    "hint_for": "notice:details",
+    "activate": false,
+    "expect": {"focused_id": "notice:details"}
+  },
+  {
+    "name": "across-styles",
+    "keys": "v v j w",
+    "expect": {"mode": "TextSelection", "app": {"details": false}}
+  },
+  {
+    "name": "narrower",
+    "run": ["swaymsg", "output", "HEADLESS-1", "resolution", "400x520"],
+    "expect": {"viewport": [400, 520], "mode": "TextSelection"}
+  },
+  {
+    "name": "last-line",
+    "keys": "shift-g",
+    "expect": {"mode": "TextSelection", "content_scroll_at_end": ["inline"]}
+  },
+  {
+    "name": "clear-at-end",
+    "keys": "escape",
+    "expect": {"mode": "TextCursor", "content_scroll_at_end": ["inline"]}
+  },
+  {
+    "name": "reverse-range",
+    "keys": "v b",
+    "expect": {"mode": "TextSelection", "content_scroll_at_end": ["inline"]}
+  },
+  {
+    "name": "reverse-copy-at-end",
+    "run": ["wtype", "-s", "150", "-k", "y", "-s", "100"],
+    "expect": {"mode": "TextCursor", "content_scroll_at_end": ["inline"]}
+  },
+  {
+    "name": "first-of-number",
+    "run": ["bash", "-ec", "test \"$(wl-paste --no-newline)\" = 108; wtype -s 150 -k v -s 80 -k y -s 100"],
+    "expect": {"mode": "TextCursor"}
+  },
+  {
+    "name": "back-to-link",
+    "run": ["bash", "-ec", "test \"$(wl-paste --no-newline)\" = 1; wtype -s 150 -M ctrl -k t -m ctrl -s 100"],
+    "expect": {"mode": "UiNormal", "focused_id": "notice:details", "app": {"details": false}}
+  },
+  {
+    "name": "activate-restored-control",
+    "keys": "enter",
+    "expect": {"focused_id": "notice:details", "app": {"details": true}}
+  },
+  {
+    "name": "copy-link",
+    "run": ["wtype", "-s", "150", "-k", "y", "-s", "80", "-k", "y", "-s", "100"],
+    "expect": {"mode": "UiNormal", "focused_id": "notice:details"}
+  },
+  {
+    "name": "verify-link",
+    "run": ["bash", "-ec", "wl-paste --no-newline | cmp - <(printf %s 'View platform details')"]
+  }
+]

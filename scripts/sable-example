@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Build one Cargo example and place its window in the tabbed Sway review workspace.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+replace=false
+if [[ ${1:-} == --replace ]]; then
+  replace=true
+  shift
+fi
+name=${1:-typography}
+if [[ ! $name =~ ^[a-z0-9_-]+$ || ! -f crates/sable-demo/examples/$name.rs ]]; then
+  echo "Usage: scripts/sable-example [--replace] <example name> [app flags]" >&2
+  exit 2
+fi
+if [[ $# -gt 0 ]]; then shift; fi
+app="sable-$name"
+# Keep the full app ID for replacement and feedback. Drop the shared
+# prefix from the title so more tabs fit in the Sway workspace.
+case "$name" in
+  list-detail) title="List/detail" ;;
+  screen-composition) title="Composition" ;;
+  adaptive-commands) title="Commands" ;;
+  scannable-rows) title="Rows" ;;
+  batch-actions) title="Batch" ;;
+  live-reading) title="Live log" ;;
+  *) title=${name//-/ }; title=${title^} ;;
+esac
+export SABLE_FEEDBACK_DIR="${SABLE_FEEDBACK_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sable/feedback}"
+mkdir -m 700 -p "$SABLE_FEEDBACK_DIR"
+cargo build -p sable-demo --example "$name"
+bin="${CARGO_TARGET_DIR:-$PWD/target}/debug/examples/$name"
+base="sable-example-$name"
+export SABLE_DRAFT_LOCK="$XDG_RUNTIME_DIR/$base.draft"
+unit=$base
+old=""
+for candidate in "$base" "$base-next"; do
+  if systemctl --user is-active --quiet "$candidate"; then
+    if [[ "$replace" == false ]]; then
+      echo "$name is already running. Use --replace to load this build." >&2
+      exit 0
+    fi
+    if [[ "$(systemctl --user show "$candidate" -p WorkingDirectory --value)" != "$PWD" || -n $old ]]; then
+      echo "Cannot replace $candidate safely. Check the active example services." >&2
+      exit 1
+    fi
+    old=$candidate
+  fi
+done
+if [[ -n $old ]]; then
+  # Keep the old tab until its replacement joins the same workspace and output.
+  if [[ $old == "$base" ]]; then unit="$base-next"; fi
+  exec 9>>"$SABLE_DRAFT_LOCK"
+  if ! flock --nonblock 9; then
+    echo "Save or cancel the open feedback draft before replacing $name." >&2
+    exit 1
+  fi
+fi
+systemd-run --user --collect --unit="$unit" --working-directory="$PWD" \
+  --setenv=WAYLAND_DISPLAY --setenv=XDG_RUNTIME_DIR --setenv=LD_LIBRARY_PATH \
+  --setenv=SABLE_FEEDBACK_DIR --setenv=SABLE_DRAFT_LOCK -- "$bin" --no-focus "$@"
+# A failed launch leaves the old build running and releases the service name.
+trap 'systemctl --user stop "$unit" 2>/dev/null || true' EXIT
+pid=$(systemctl --user show "$unit" -p MainPID --value)
+for _ in {1..100}; do
+  id=$(swaymsg -r -t get_tree | python3 -c '
+import json,sys
+def walk(node):
+    if node.get("app_id")==sys.argv[1] and node.get("pid")==int(sys.argv[2]):
+        print(node["id"])
+        sys.exit()
+    for n in node["nodes"]+node["floating_nodes"]:
+        walk(n)
+walk(json.load(sys.stdin))' "$app" "$pid")
+  if [[ -n "$id" ]]; then
+    swaymsg "[con_id=$id] title_format \"$title\""
+    swaymsg "[con_id=$id] move container to workspace sable"
+    swaymsg "[con_id=$id] layout tabbed"
+    if [[ -n $old ]]; then
+      # Keep the example at its previous position among the review tabs.
+      prior_pid=$(systemctl --user show "$old" -p MainPID --value)
+      prior_id=$(swaymsg -r -t get_tree | python3 -c '
+import json,sys
+def siblings(node):
+    if node["layout"]=="tabbed" and any(n["id"]==int(sys.argv[1]) for n in node["nodes"]):
+        for tab in node["nodes"]:
+            if tab.get("app_id")==sys.argv[2] and tab.get("pid")==int(sys.argv[3]):
+                print(tab["id"])
+                return
+    for child in node["nodes"]:
+        siblings(child)
+siblings(json.load(sys.stdin))' "$id" "$app" "$prior_pid")
+      if [[ -n $prior_id ]]; then
+        swaymsg "[con_id=$id] swap container with con_id $prior_id"
+      fi
+      systemctl --user stop "$old"
+    fi
+    trap - EXIT
+    exit 0
+  fi
+  sleep 0.1
+done
+echo "Could not find $app. Check journalctl --user -u $unit." >&2
+exit 1
