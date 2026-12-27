@@ -35,7 +35,7 @@ The [gallery builder](../scripts/example-gallery) pairs each image with the them
 While iterating, build and replay only the affected examples. This runs their main tours in both themes and all their extra cases, including real workers. Use `--out` to keep the comparison separate from the gallery.
 
 ```sh
-nix develop -c ./scripts/check-examples batch-actions live-reading --jobs 3 --out screenshots/review
+nix develop -c ./scripts/check-examples batch-actions live-reading --out screenshots/review
 ```
 
 For a private replay, build with `nix develop -c cargo build -p sable-demo --example choices`. Then run `nix develop -c ./scripts/headless-sway ./scripts/sable-drive --example choices --resolution 400x520 --out screenshots/inspect-choices`. Compare the [driver report](../skills/sable/references/driver.md) to the pictures. See the [reminder review](reminder-review.md) for failures the ordinary paths missed.

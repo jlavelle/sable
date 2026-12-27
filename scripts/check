@@ -1,22 +1,81 @@
 #!/usr/bin/env bash
+# Runs the checks and prints how long each stage took. `--visual` adds the 200%
+# zoom tests and the replays in headless Sway. Over the cap it prints a warning.
 set -euo pipefail
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MANIFEST="$REPO_ROOT/Cargo.toml"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-cargo fmt --manifest-path "$MANIFEST" -- --check
-cargo metadata --manifest-path "$MANIFEST" --format-version 1 | python3 "$REPO_ROOT/scripts/check-zero-gpui"
-"$REPO_ROOT/scripts/check-sizes"
-if rg -n 'allow\((clippy::)?disallowed' "$REPO_ROOT/crates/sable-demo/"; then
-  exit 1
+visual=
+cap_minutes=4
+if [[ "${1:-}" == --visual ]]; then
+  visual=1
+  cap_minutes=8
+elif (($#)); then
+  echo "usage: scripts/check [--visual]" >&2
+  exit 2
 fi
-cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets --features sable/testkit -- -D warnings
-KEYS="$(mktemp -d)"
-trap 'rm -rf "$KEYS"' EXIT
-"$REPO_ROOT/scripts/check-tests" "$KEYS"
-"$REPO_ROOT/scripts/check-keys" "$KEYS"
-"$REPO_ROOT/scripts/check-wording" "$KEYS"
-"$REPO_ROOT/scripts/check-feedback"
-"$REPO_ROOT/scripts/check-driver"
-"$REPO_ROOT/scripts/check-skill"
-cargo test --manifest-path "$MANIFEST" --doc
-"$REPO_ROOT/scripts/check-compile-fail"
+
+keys="$(mktemp -d)"
+trap 'finish $?' EXIT
+times=()
+stage= started=0
+
+finish() {
+  rm -rf "$keys"
+  if (($1)); then
+    echo "Failed in: $stage" >&2
+  fi
+  printf '%s\n' "${times[@]}"
+  echo "Total: $((SECONDS / 60)) min $((SECONDS % 60)) s"
+  if ((SECONDS > cap_minutes * 60)); then
+    echo "WARNING: over the cap of $cap_minutes minutes. See doc/checks.md." >&2
+  fi
+}
+
+stage() {
+  stage="$1" started=$SECONDS
+  shift
+  echo "==> $stage"
+  "$@"
+  times+=("$(printf '%5d s  %s' $((SECONDS - started)) "$stage")")
+}
+
+sources() {
+  cargo fmt -- --check
+  cargo metadata --format-version 1 | python3 scripts/check-zero-gpui
+  scripts/check-sizes
+  if rg -n 'allow\((clippy::)?disallowed' crates/sable-demo/; then
+    echo "crates/sable-demo must not allow a disallowed lint" >&2
+    return 1
+  fi
+}
+
+tests() {
+  scripts/check-tests "$keys" --zoom 1 ${visual:+2}
+}
+
+scripts_and_docs() {
+  scripts/check-keys "$keys"
+  scripts/check-wording "$keys"
+  scripts/check-feedback
+  scripts/check-driver
+  scripts/check-skill
+  cargo test --doc
+  scripts/check-compile-fail
+}
+
+replays() {
+  cargo build -p sable-demo
+  scripts/headless-sway scripts/sable-drive --scenario scripts/demo-scenario.json --out screenshots/sable-demo
+  scripts/check-examples
+  scripts/example-gallery
+}
+
+stage "Format and source rules" sources
+stage "Clippy" cargo clippy --workspace --all-targets --features sable/testkit -- -D warnings
+stage "Tests" tests
+stage "Keys, wording, scripts and doc examples" scripts_and_docs
+if [[ -n "$visual" ]]; then
+  stage "Replays" replays
+fi
+
+echo "All checks passed"

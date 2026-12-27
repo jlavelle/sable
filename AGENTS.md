@@ -5,10 +5,11 @@ Typed keyboard-first modal GUI framework for GPUI 0.3.0 and `vim-engine-rs`.
 ## Commands
 
 - Run Cargo and the scripts through `nix develop -c <command>`, because the toolchain, native libraries, and Sway come from the flake.
-- While you edit, make a batch of related changes and then run `nix develop -c ./scripts/check-quick`. It type-checks everything and runs only the suites you changed. Name suites to pick them, as in `./scripts/check-quick shared_keys settings -- section`. Keep the full checks below for commits.
-- Check formatting, the GPUI wall, clippy, tests, doctests, and the compile-fail gate: `nix develop -c ./scripts/check`
-- Run all eight gates, including the headless Sway visual suite: `./scripts/check-ax-gates`
-- Replay selected examples in both themes with `nix develop -c ./scripts/check-examples batch-actions live-reading --jobs 3`. Register extra scenarios and launch flags in [check-examples](scripts/check-examples).
+- After a batch of edits: `nix develop -c ./scripts/check-quick`. It type-checks everything and runs the suites you changed. Name suites to pick them, as in `./scripts/check-quick shared_keys settings -- section`.
+- Before a commit: `nix develop -c ./scripts/check`
+- Once per finished batch and before a push: `./scripts/check-ax-gates`, which adds the 200% zoom tests and the replays. Don't run `check` on the same commit as well.
+- Keep `check` under 4 minutes and `check-ax-gates` under 8. Both print the time per stage. A change that takes one over its cap makes it faster or merges tests in the same batch, as [doc/checks.md](doc/checks.md) describes.
+- Replay selected examples in both themes with `nix develop -c ./scripts/check-examples batch-actions live-reading`. Register extra scenarios and launch flags in [check-examples](scripts/check-examples).
 - Check the light theme visually: `nix develop -c ./scripts/headless-sway ./scripts/sable-drive --light --scenario ./scripts/demo-scenario.json --out ./screenshots/sable-demo-light`
 - Build and test in the Nix sandbox: `nix flake check`
 - Run or consume the standalone driver package/app: `nix run .#sable-drive -- --bin <path> --app-id <id> --scenario <json> --out <dir>`
@@ -21,13 +22,14 @@ Typed keyboard-first modal GUI framework for GPUI 0.3.0 and `vim-engine-rs`.
 - Start a new screen with [composition](doc/examples.md#screen-composition) and [adaptive commands](skills/sable/references/commands.md). For dense data use [rows](skills/sable/references/collections.md) and [batch actions](skills/sable/references/batch.md). Check [reading position](skills/sable/references/live-log.md) and [request order](skills/sable/references/data.md) when updates can arrive during input.
 - For a live review, `./scripts/sable-feedback watch` streams pending and new notes. See [doc/feedback.md](doc/feedback.md) for storage and resolution.
 - `list-detail` combines a scrolled inbox, a [live dialog](skills/sable/references/dialogs.md) and one draft per report. See the [review replays](doc/list-detail-review.md) for the 320×360 search and timed closure. [Column focus](skills/sable/references/list-detail.md) determines which side stays mounted after a resize.
-- Each example under `crates/sable-demo/examples/` uses only the public Sable API. Keep the [example guide](doc/examples.md) current. Each example has a matching `scripts/<name>-scenario.json` in the visual gate. Register its question and three key steps in `scripts/example-gallery`. Gate 8 writes `screenshots/examples/index.html`. `settings` combines `layout`, `actions`, `text-input` and `choices`. Shared presentation, validation and delivery choices live in `examples/support/{reminder,minutes,delivery}.rs`.
+- Each example under `crates/sable-demo/examples/` uses only the public Sable API. Keep the [example guide](doc/examples.md) current. Each example has a matching `scripts/<name>-scenario.json` in the visual gate. Register its question and three key steps in `scripts/example-gallery`. The replays write `screenshots/examples/index.html`. `settings` combines `layout`, `actions`, `text-input` and `choices`. Shared presentation, validation and delivery choices live in `examples/support/{reminder,minutes,delivery}.rs`.
 
 ## Read before working
 
 - Use the [authoring skill](skills/sable/SKILL.md) for public API examples and task-specific guides.
 - `nix develop -c ./scripts/sable-drive --example <name> --check` validates a scenario. `scripts/check-driver` checks every shipped scenario and rejects misspelled assertions. Use `click_at`, `double_click_at`, `drag` or `wheel` for [native pointer events](scripts/live-reading-pointer-scenario.json) in `scripts/headless-sway`. The packaged driver includes `scripts/sable_pointer.py`. See the [reminder review](doc/reminder-review.md) and [Settings review](doc/settings-review.md) for reproductions. Use `--arg=--manual` for the Settings tour and run the worker scenario without it.
 - Start with [design principles](doc/design.md). Show mockups or matched captures before a visual choice. [Review](doc/review.md) both visible results and actual effects.
+- What to run when, and the time caps: [doc/checks.md](doc/checks.md)
 - Structural laws, runtime invariants, and gates: [doc/ax.md](doc/ax.md)
 - Theme format and switching: [doc/themes.md](doc/themes.md)
 

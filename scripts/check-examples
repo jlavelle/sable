@@ -103,8 +103,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Cargo example names. Default is all examples.")
     parser.add_argument("--out", type=Path, default=gallery["shots"])
-    parser.add_argument("--jobs", type=int, default=os.getenv("SABLE_VISUAL_JOBS", "1"),
-                        help="Maximum simultaneous private Sway sessions (default 1)")
+    parser.add_argument("--jobs", type=int, default=os.getenv("SABLE_VISUAL_JOBS", "8"),
+                        help="Maximum simultaneous private Sway sessions (default 8)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")

@@ -77,11 +77,13 @@ Run formatting, the GPUI dependency check, clippy, and the test suite:
 nix develop -c ./scripts/check
 ```
 
-Run every gate, including the visual scenario suite in a private headless Sway session:
+Run every check, including the visual replays in private headless Sway sessions:
 
 ```sh
 ./scripts/check-ax-gates
 ```
+
+[Checks](doc/checks.md) says which one to run when.
 
 Build and test in the Nix sandbox:
 

@@ -11,5 +11,6 @@ Start with [installation and a first screen](../README.md#quick-start) or run a 
 | Choose the next example | [Further questions](examples.md#further-questions) |
 | Build and iterate on an example in this repository | [Sable examples project skill](../skills/sable-examples/SKILL.md) |
 | Build an app against Sable | [Authoring skill and compiled examples](../skills/sable/SKILL.md) |
+| Choose what to run before a commit or a push | [Checks and their time caps](checks.md) |
 | Diagnose a failed check | [Structural laws, invariant messages and gates](ax.md) |
 | Verify an interaction | [ShellTestHarness](../skills/sable/references/testing.md) and [sable-drive](../skills/sable/references/driver.md) |
