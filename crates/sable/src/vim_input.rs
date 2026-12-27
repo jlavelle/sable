@@ -283,6 +283,12 @@ impl VimInputState {
         self
     }
 
+    pub(crate) fn shown_placeholder(&self) -> Option<SharedString> {
+        let is_empty = matches!(self.lines(), [line] if line.is_empty());
+        (is_empty && !self.active_edit && !self.placeholder.is_empty())
+            .then(|| self.placeholder.replace(['\n', '\r'], " ").into())
+    }
+
     pub fn monospace(mut self, monospace: bool) -> Self {
         self.monospace = monospace;
         self
@@ -959,10 +965,9 @@ impl Element for VimTextCanvas {
                     st.cursor(),
                     st.engine.visual_region(),
                     st.lines().to_vec(),
-                    st.placeholder.clone(),
+                    st.shown_placeholder(),
                 )
             });
-        let is_empty = lines.len() == 1 && lines[0].is_empty();
 
         let text_style = window.text_style();
         let font = text_style.font();
@@ -976,18 +981,13 @@ impl Element for VimTextCanvas {
         let st = self.state.read(cx);
         let wrap = st.soft_wrap;
         let width = (bounds.size.width - px(6.)).max(px(1.));
-        let placeholder_visible = is_empty && !active && !placeholder.is_empty();
         for (line, raw) in lines.iter().enumerate() {
-            let text = if placeholder_visible {
-                placeholder.as_ref()
-            } else {
-                raw.as_str()
-            };
+            let text = placeholder.as_ref().map_or(raw.as_str(), |p| p.as_ref());
             let shape = |s: &str| {
                 let run = TextRun {
                     len: s.len(),
                     font: font.clone(),
-                    color: if placeholder_visible {
+                    color: if placeholder.is_some() {
                         theme.colors.fg_muted
                     } else {
                         theme.colors.fg
@@ -1213,7 +1213,16 @@ impl Element for VimTextCanvas {
         let rows = std::mem::take(&mut prepaint.rows);
         let lh = prepaint.line_height;
         self.state.update(cx, |st, _| {
-            st.last_rows = rows;
+            // A placeholder is not text, so a click in it lands at the start.
+            st.last_rows = if st.shown_placeholder().is_some() {
+                vec![ShapedRow {
+                    line: 0,
+                    start_col: 0,
+                    shaped: ShapedLine::default(),
+                }]
+            } else {
+                rows
+            };
             st.first_row = prepaint.visible.start;
             st.visible_rows = visible;
             st.scroll_x = prepaint.scroll_x;
@@ -1271,6 +1280,7 @@ pub(crate) struct FirstVimFrame {
     pub id: SharedString,
     pub value: String,
     pub rows: Option<usize>,
+    pub placeholder: Option<SharedString>,
     pub focused: bool,
     pub entry_hint: bool,
     pub in_dialog: bool,
@@ -1285,6 +1295,7 @@ impl RenderOnce for FirstVimFrame {
         });
         VimInput::new(self.id, state)
             .visible_rows(self.rows)
+            .placeholder(self.placeholder)
             .ui_focused(self.focused)
             .show_entry_hint(self.entry_hint)
             .in_dialog(self.in_dialog)
@@ -1297,6 +1308,7 @@ pub struct VimInput {
     state: Entity<VimInputState>,
     ui_focused: bool,
     visible_rows: Option<usize>,
+    placeholder: Option<SharedString>,
     show_entry_hint: bool,
     in_dialog: bool,
     ime_focus: Option<FocusHandle>,
@@ -1310,6 +1322,7 @@ impl VimInput {
             state,
             ui_focused: false,
             visible_rows: None,
+            placeholder: None,
             show_entry_hint: true,
             in_dialog: false,
             ime_focus: None,
@@ -1319,6 +1332,11 @@ impl VimInput {
 
     pub(crate) fn visible_rows(mut self, rows: Option<usize>) -> Self {
         self.visible_rows = rows;
+        self
+    }
+
+    pub(crate) fn placeholder(mut self, text: Option<SharedString>) -> Self {
+        self.placeholder = text;
         self
     }
 
@@ -1362,6 +1380,12 @@ impl RenderOnce for VimInput {
                 state.rows = rows;
                 state.engine.set_size(120, rows);
             });
+        }
+        if let Some(text) = &self.placeholder
+            && self.state.read(cx).placeholder != *text
+        {
+            let text = text.clone();
+            self.state.update(cx, |state, _| state.placeholder = text);
         }
         let st = self.state.read(cx);
         let multiline = st.multiline;

@@ -187,6 +187,13 @@ impl<A: ModalApp> ShellTestHarness<A> {
         self.repeat_click_at(x, y);
     }
 
+    /// The digit belongs to the app when its screen has no tab.
+    fn open_screen(&mut self, number: usize) {
+        if self.read_shell(|shell, _| shell.has_tabs()) {
+            self.keystrokes(&format!("space {number}"));
+        }
+    }
+
     /// Second press and release of a double click. Call after `click_at`
     /// to deliver an intervening update, such as a background reply.
     pub fn repeat_click_at(&mut self, x: f32, y: f32) {
@@ -330,6 +337,20 @@ impl<A: ModalApp> ShellTestHarness<A> {
                     "missing region {name:?}. Name the preview with ui.region on the active layer."
                 )
             })
+    }
+
+    /// The keys after Space and their labels, as `?` lists them.
+    pub fn leader_help(&mut self) -> Vec<(String, String)> {
+        self.read_shell(|s, _| s.leader_help())
+    }
+
+    /// The placeholder that a field shows now, if it shows one.
+    pub fn placeholder(&mut self, id: &str) -> Option<String> {
+        self.read_shell(|s, cx| s.shown_placeholder(id, cx))
+    }
+
+    pub fn window_title(&mut self) -> Option<String> {
+        self.cx.window_title()
     }
 
     /// All selectable text in the current frame, including any open dialog.
@@ -511,8 +532,14 @@ impl<A: ModalApp> ShellTestHarness<A> {
         self.read_shell(|s, _| s.opened_urls().to_vec())
     }
 
+    /// Bring the window to the front, or leave it for another application.
     pub fn set_window_active(&mut self, active: bool) {
-        self.update_shell(|s, _| s.set_window_active(active));
+        if active {
+            self.cx.update(|window, _| window.activate_window());
+        } else {
+            self.cx.deactivate_window();
+        }
+        self.run_frame();
     }
 
     pub fn clipboard_text(&mut self) -> Option<String> {
@@ -563,11 +590,11 @@ impl Rng {
     }
 }
 
-/// Opens every local command on every numbered screen at one window size and
-/// tabs once through what it shows. Fails on a broken invariant or when focus
-/// lands on a control that is not in full view. Run it at the smallest and
-/// largest supported sizes. Text is wider or narrower here than on screen, so
-/// check a tight label natively before changing it.
+/// Runs every app command, on `,` and on Space, on every numbered screen at one
+/// window size and tabs once through what it shows. Fails on a broken
+/// invariant or when focus lands on a control that is not in full view. Run it
+/// at the smallest and largest supported sizes. Text is wider or narrower here
+/// than on screen, so check a tight label natively before changing it.
 pub fn verify_local_commands<A: ModalApp + Default>(width: f32, height: f32) {
     let open = |screen: usize| {
         let mut h = ShellTestHarness::with_viewport(A::default(), width, height);
@@ -584,10 +611,15 @@ pub fn verify_local_commands<A: ModalApp + Default>(width: f32, height: f32) {
         let mut h = open(screen);
         h.keystrokes(",");
         let commands = h.observe().local_commands.unwrap_or_default();
-        for key in commands.into_keys() {
-            let at = format!("screen {screen}, command {key}, {width}x{height}");
+        let everywhere = h.read_app(|app| app.leader_keymap().into_entries());
+        let commands = commands
+            .into_keys()
+            .map(|key| format!(", {key}"))
+            .chain(everywhere.into_iter().map(|b| format!("space {}", b.keys)));
+        for keys in commands {
+            let at = format!("screen {screen}, command {keys}, {width}x{height}");
             let mut h = open(screen);
-            h.keystrokes(&format!(", {key}"));
+            h.keystrokes(&keys);
             let mut seen = std::collections::BTreeSet::new();
             loop {
                 h.assert_invariants(&at);
@@ -615,7 +647,7 @@ pub fn verify_zoomed<A: ModalApp + Default>() {
         for screen in 1..=screens {
             let at = format!("screen {screen}, {width}x{height} at 200%");
             let mut h = ShellTestHarness::with_viewport(A::default(), width, height);
-            h.keystrokes(&format!("space {screen}"));
+            h.open_screen(screen);
             if h.observe().mode_kind == "Capture" {
                 h.keystrokes("escape");
             }
@@ -677,7 +709,7 @@ pub fn verify_app_laws<A: ModalApp + Default>() {
     // 1. Check focus, current bounds and yank policy on screens reachable by number.
     for idx in 1..=screen_count.min(9) {
         suspend_capture(&mut h);
-        h.keystrokes(&format!("space {idx}"));
+        h.open_screen(idx);
         h.assert_invariants(&format!("screen-{idx}-visit"));
         let audit = h.read_shell(|s, _| s.yank_audit_violations());
         assert!(
@@ -686,7 +718,7 @@ pub fn verify_app_laws<A: ModalApp + Default>() {
         );
     }
     suspend_capture(&mut h);
-    h.keystrokes("space 1");
+    h.open_screen(1);
     h.assert_invariants("return-screen-1");
     suspend_capture(&mut h);
 
@@ -794,7 +826,8 @@ pub fn verify_app_laws<A: ModalApp + Default>() {
     ];
     for seed in [0x5AB1_E001_u64, 0x5AB1_E002_u64, 0x5AB1_E003_u64] {
         let mut rng = Rng::new(seed);
-        h.keystrokes("escape escape escape space 1");
+        h.keystrokes("escape escape escape");
+        h.open_screen(1);
         h.assert_invariants(&format!("fuzz-seed-{seed:x}-reset"));
         for step in 0..100 {
             let obs_before = h.observe();

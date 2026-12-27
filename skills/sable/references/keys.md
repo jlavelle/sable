@@ -14,19 +14,19 @@ Pages, dialogs, confirmations and drawers share these keys. Pickers keep their o
 | `w b` | Next or previous part of a row, or link in a paragraph |
 | `0 $` | First or last part of the row |
 | `{ }` | Previous or next section, table or card |
-| `gg G` | First or last row, or end of the text |
+| `gg G` | First or last row or line |
 | `Ctrl+d u` | Half a page |
 | `H J K L` | Scrolls the area |
 | `Alt+j k` | Moves an item |
 | `f` | Jumps to a control |
-| `Space` | Command menu |
+| `Space` | [Command menu](app-wide.md) |
 | `,` | This screen’s [own commands](modes.md) |
 | `v` | Starts a [range](batch.md). `o` swaps ends, `gv` repeats it, `vie` takes every row |
 | `]m X` | Next marked row. Clear the marks |
 | `cc dd p` | Retypes, empties or pastes into a [field](editing.md) or cell. `dd` deletes a row |
 | `Ctrl+a Ctrl+x` | Steps a number or [choice](controls.md). Takes a count |
 | `.` | Repeats the last change on this control |
-| `u Ctrl+r` | Undoes or redoes marks, values, app changes |
+| `u Ctrl+r` | Undoes or redoes marks, values, app edits |
 | `Ctrl` with `+ - 0` | [Zoom](appearance.md), even while typing |
 | `Esc` | Steps back once, then closes the dialog |
 

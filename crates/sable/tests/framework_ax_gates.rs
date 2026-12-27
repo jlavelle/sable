@@ -114,6 +114,7 @@ fn synthetic_observation(status_msg: String, errors: Vec<String>) -> ShellObserv
         bottom_split_visible: false,
         theme: "nebula-dark".into(),
         local_commands: None,
+        leader_menu: None,
         active_hints: HashMap::new(),
         active_hints_count: 0,
         visible_targets: Vec::new(),

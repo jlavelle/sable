@@ -25,13 +25,15 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, WeakEntity, Window, deferred, div, point,
+    prelude::FluentBuilder as _,
 };
 use sable_core::{
     core::{
-        DEFAULT_HINT_KEYS, Dir2D, EmbeddedVimSubmode, HintAction, HintSession, HintStepOutcome,
-        ModalMode, PendingUiChord, Rect2D, SearchMatch, ShellCmd, UxConfig, WhichKeyEntry,
-        hint_verb_entries, sable_match, spatial_neighbor_in_pane, spatial_neighbor_with_want,
-        universal_leader_bindings, which_key_for_leader, z_chord_entries,
+        BindingSpec, DEFAULT_HINT_KEYS, Dir2D, EmbeddedVimSubmode, HintAction, HintSession,
+        HintStepOutcome, ModalMode, PendingUiChord, Rect2D, SearchMatch, ShellCmd, UxConfig,
+        WhichKeyEntry, hint_verb_entries, leader_entries, sable_match, spatial_neighbor_in_pane,
+        spatial_neighbor_with_want, universal_leader_bindings, universal_leader_groups,
+        z_chord_entries,
     },
     history::{Change, ChangeScope, Entry, History, Place},
     shell::{
@@ -49,10 +51,10 @@ use crate::{
     framework::{
         ButtonStyle, CaptureKey, CaptureObservation, CaptureSpec, ClipboardImage, CommandBar,
         ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerSpec,
-        FrameError, GroupOption, LocalBinding, ModalApp, MountedScroll, OverlayId, OverlaySpec,
-        PickerEntry, PickerSpec, RegisteredControl, SCROLL_EDGE_EPS_PX, SableElement, ScreenSpec,
-        ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv, TableScrollInfo,
-        UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id,
+        FrameError, GroupOption, LeaderBinding, LocalBinding, ModalApp, MountedScroll, OverlayId,
+        OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SCROLL_EDGE_EPS_PX, SableElement,
+        ScreenSpec, ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv,
+        TableScrollInfo, UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id,
         content_scroll_id_from_clip, format_bounded_digest,
     },
     primitives::{
@@ -60,7 +62,7 @@ use crate::{
         SableSwitch, SableToolbar, SableWhichKey,
     },
     scroll_bar::ScrollBar,
-    target::{BoundsBook, HintOverlay, TargetKind, probe_only, probe_target},
+    target::{BoundsBook, HintOverlay, TargetKind, probe_named_region, probe_only, probe_target},
     theme::{ThemeExt as _, ThemeMode, ThemeSet, load_theme_dir, overlay_shadow},
     vim_input::{VimInputState, VimKeyOutcome, read_unnamed_register, yank_into_shared_store},
 };
@@ -141,8 +143,10 @@ impl<Msg> PickerSpec<ShellOrAppMsg<Msg>> {
             if let Some(slug) = entry.key.strip_prefix("screen:") {
                 return sable_match(slug, q).or_else(|| sable_match(&entry.label, q));
             }
-            let alias = entry.key.strip_prefix("local:").unwrap_or(&entry.key);
-            sable_match(alias, q)
+            let keys = ["local:", "leader:"]
+                .iter()
+                .find_map(|kind| entry.key.strip_prefix(kind));
+            sable_match(keys.unwrap_or(&entry.key), q)
         })
     }
 }
@@ -258,6 +262,7 @@ pub struct ModalShell<A: ModalApp> {
     pub mode: ModalMode,
     command_navigated: bool,
     pending_local: Option<Vec<LocalBinding<ShellOrAppMsg<A::Msg>>>>,
+    pending_leader: Vec<LeaderBinding<ShellOrAppMsg<A::Msg>>>,
     pending_operator: Option<OperatorTarget>,
     hints: HashMap<(String, Option<String>), BoundHint<A::Msg>>,
     interrupted_hint: Option<HintSession<String>>,
@@ -373,6 +378,10 @@ pub struct ModalShell<A: ModalApp> {
     capture_scroll_target: Option<String>,
     last_capture_id: Option<String>,
     show_ux_toggles: bool,
+    /// What the desktop calls the window when the app has no title for it.
+    default_title: String,
+    title: Option<String>,
+    window: Option<gpui::AnyWindowHandle>,
     window_active: bool,
     _activation_sub: Option<gpui::Subscription>,
     opened_urls: Vec<String>,
@@ -430,6 +439,7 @@ impl<A: ModalApp> ModalShell<A> {
         hold_workers: bool,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let own_window = window.as_ref().map(|window| window.window_handle());
         let (window_active, activation_sub) = if let Some(win) = window {
             focus_handle.focus(win, cx);
             let active = win.is_window_active();
@@ -460,6 +470,7 @@ impl<A: ModalApp> ModalShell<A> {
             mode: ModalMode::quiescent(),
             command_navigated: false,
             pending_local: None,
+            pending_leader: Vec::new(),
             pending_operator: None,
             hints: HashMap::new(),
             interrupted_hint: None,
@@ -559,6 +570,9 @@ impl<A: ModalApp> ModalShell<A> {
             capture_scroll_target: None,
             last_capture_id: None,
             show_ux_toggles: false,
+            default_title: String::new(),
+            title: None,
+            window: own_window,
             window_active,
             _activation_sub: activation_sub,
             opened_urls: Vec::new(),
@@ -607,6 +621,12 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn shown_placeholder(&self, id: &str, cx: &App) -> Option<String> {
+        let field = self.active_fields().get(id)?.read(cx);
+        field.shown_placeholder().map(|text| text.to_string())
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn focus_stop_at(&mut self, id: &str, cx: &mut Context<Self>) {
         self.set_focus_id(id.to_owned(), cx);
     }
@@ -619,11 +639,18 @@ impl<A: ModalApp> ModalShell<A> {
         self.app.capture(self.screen).is_some()
     }
 
+    pub(crate) fn has_tabs(&self) -> bool {
+        self.screens.len() > 1 || self.app.has_tab()
+    }
+
     fn is_shell_cmd_visible(&self, cmd: ShellCmd) -> bool {
         if cmd.is_ux_toggle() && !self.show_ux_toggles {
             return false;
         }
         if !self.overlays.is_empty() && cmd.acts_on_page() {
+            return false;
+        }
+        if cmd.changes_screen() && !self.has_tabs() {
             return false;
         }
         match cmd {
@@ -1104,7 +1131,17 @@ impl<A: ModalApp> ModalShell<A> {
     fn apply_effect(&mut self, effect: ShellEffect<A::Screen, A::Msg>, cx: &mut Context<Self>) {
         let align_region = matches!(effect, ShellEffect::AlignRegion(..));
         match effect {
-            ShellEffect::ScrollToTop(id) => self.scroll_content_to(&id, 0., cx),
+            ShellEffect::ScrollToTop(id) => {
+                if let Some(handle) = self.table_scrolls.get(id.as_str()) {
+                    handle.set_offset(point(handle.offset().x, px(0.)));
+                    let clip = format!("clip:table:{id}");
+                    let moved = self.bounds_book.scrolled_since_paint(&clip, handle);
+                    self.track_focus_after_scroll(&clip, moved, true);
+                    cx.notify();
+                } else {
+                    self.scroll_content_to(&id, 0., cx);
+                }
+            }
             ShellEffect::ScrollToEnd(id) => self.scroll_to_end(&id, cx),
             ShellEffect::RevealRegion(name, align) | ShellEffect::AlignRegion(name, align) => {
                 self.region_reveal = Some(RegionReveal {
@@ -1327,6 +1364,15 @@ impl<A: ModalApp> ModalShell<A> {
             ShellEffect::OpenUrl(url) => {
                 self.opened_urls.push(url.clone());
                 cx.open_url(&url);
+            }
+            ShellEffect::ActivateWindow => {
+                // A window that nobody sees may not draw, so don't wait for
+                // its next frame.
+                if let Some(window) = self.window {
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, _| window.activate_window());
+                    });
+                }
             }
             ShellEffect::ReadClipboardImage(on_result) => {
                 let image = cx.read_from_clipboard().and_then(|item| {
@@ -2116,6 +2162,28 @@ impl<A: ModalApp> ModalShell<A> {
                 on_pick: ShellOrAppMsg::App(lb.msg.clone()),
             });
         }
+        if on_page {
+            let scope = if self.has_tabs() {
+                "All screens"
+            } else {
+                self.current_screen_spec().title
+            };
+            entries.extend(
+                self.app
+                    .leader_keymap()
+                    .into_entries()
+                    .into_iter()
+                    .map(|b| PickerEntry {
+                        key: format!("leader:{}", b.keys),
+                        meta: Some(scope.to_owned()),
+                        keys_hint: Some(format!("SPC {}", b.keys)),
+                        search_haystack: b.label.to_lowercase(),
+                        yank: YankPayload::inline(b.label.clone()),
+                        label: b.label,
+                        on_pick: ShellOrAppMsg::App(b.msg),
+                    }),
+            );
+        }
         entries.extend(common);
         let picker = PickerSpec {
             title: "Command Palette".into(),
@@ -2145,9 +2213,8 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn app_ex_entries(&self, cx: &App) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .screens
-            .iter()
+        let screens = self.screens.iter().filter(|_| self.has_tabs());
+        let mut out: Vec<(String, String)> = screens
             .map(|s| (s.slug.to_owned(), format!("Switch to {} screen", s.title)))
             .collect();
         for cmd in self.app.ex_commands() {
@@ -2819,6 +2886,11 @@ impl<A: ModalApp> ModalShell<A> {
         self.want_y = None;
     }
 
+    fn heading_above(&self, row: &RegisteredControl<A::Msg>) -> Option<f32> {
+        let log = self.logs.get(&format!("clip:table:{}", row.table_id?))?;
+        log.heading_above(row.table_row_key.as_ref()?)
+    }
+
     fn reveal_focused_in_scroll(&self) {
         let Some(ctrl) = self.focused_control() else {
             return;
@@ -2827,6 +2899,7 @@ impl<A: ModalApp> ModalShell<A> {
             return;
         };
         let text_top = self.focused_bar().map(|bar| bar.text_top());
+        let text_top = text_top.or_else(|| Some(rect.y - self.heading_above(ctrl)?));
         let mut table = ctrl.table_id;
         let mut clip_id = ctrl.scroll_clip.clone();
         // A table can sit inside a dialog or area that also scrolls.
@@ -2841,7 +2914,8 @@ impl<A: ModalApp> ModalShell<A> {
                 let max_y = logical(handle.max_offset().y).abs();
                 // A count or a held key can move several times between frames.
                 moved += self.bounds_book.scrolled_since_paint(&id, handle);
-                // A bar is no use without the text that it moves.
+                // A bar is no use without the text that it moves, and the
+                // first row of a group brings its heading.
                 let top = text_top.map_or(rect.y, |top| {
                     top.max(rect.bottom() - (clip.h - 12.).max(rect.h))
                 });
@@ -3647,7 +3721,9 @@ impl<A: ModalApp> ModalShell<A> {
             if !keys.is_empty()
                 && let Some(msg) = self.app.on_delete_selected(tid, &keys)
             {
-                if let Some(sel) = self.table_selections.get_mut(tid) {
+                if !self.app.keeps_marks_on_delete(tid)
+                    && let Some(sel) = self.table_selections.get_mut(tid)
+                {
                     for key in &keys {
                         sel.set_member(key, false, &[]);
                         self.history.forget_mark(tid, key);
@@ -3656,7 +3732,7 @@ impl<A: ModalApp> ModalShell<A> {
                         self.show_marks(tid);
                     }
                 }
-                self.delete_with(msg, cx);
+                self.delete_rows(tid, msg, cx);
             } else if hidden_marks && self.deletes_rows() {
                 self.set_status("No marked rows in this view".into());
             } else {
@@ -3778,15 +3854,12 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
-    fn activate_with_message(&mut self, message: Option<A::Msg>, cx: &mut Context<Self>) {
-        if self.reveal_hidden_action("activate", cx) {
-            return;
-        }
-        if std::mem::take(&mut self.unread_change)
+    fn refuse_changed_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        let refuses = std::mem::take(&mut self.unread_change)
             && self
                 .focused_control()
-                .is_some_and(|c| !matches!(c.kind, TargetKind::VimField { .. }))
-        {
+                .is_some_and(|c| !matches!(c.kind, TargetKind::VimField { .. }));
+        if refuses {
             let effect = if self.focused_id == "custom:close" {
                 "Enter again to close"
             } else {
@@ -3794,6 +3867,15 @@ impl<A: ModalApp> ModalShell<A> {
             };
             self.set_status(format!("The dialog changed · {effect}"));
             cx.notify();
+        }
+        refuses
+    }
+
+    fn activate_with_message(&mut self, message: Option<A::Msg>, cx: &mut Context<Self>) {
+        if self.reveal_hidden_action("activate", cx) {
+            return;
+        }
+        if self.refuse_changed_dialog(cx) {
             return;
         }
         self.set_status(String::new());
@@ -4000,10 +4082,10 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
-    fn sortable_columns(&self, table: &'static str) -> impl Iterator<Item = (&'static str, &str)> {
+    fn sortable_columns(&self, table: &'static str) -> &[(&'static str, &'static str)] {
         self.active_controls()
-            .filter(move |c| c.table_id == Some(table))
-            .filter_map(RegisteredControl::sort_heading)
+            .find(|c| c.table_id == Some(table) && !c.sortable.is_empty())
+            .map_or(&[], |c| &c.sortable)
     }
 
     // Prefer explicit keys. Only a typed command can use a unique heading
@@ -4012,7 +4094,7 @@ impl<A: ModalApp> ModalShell<A> {
         let name = typed.to_lowercase();
         let mut heading = None;
         let mut ambiguous = false;
-        for (key, title) in self.sortable_columns(table) {
+        for &(key, title) in self.sortable_columns(table) {
             if key == typed {
                 return Some(key);
             }
@@ -4028,6 +4110,7 @@ impl<A: ModalApp> ModalShell<A> {
         // An unsupported sort must leave the user's previous order intact.
         let column = self
             .sortable_columns(table_id)
+            .iter()
             .find(|(key, _)| *key == col_key);
         let Some((_, title)) = column else {
             self.set_status(format!("Cannot sort by {col_key}"));
@@ -4318,7 +4401,20 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
+    fn row_open(&self) -> Option<(&'static str, A::Msg)> {
+        let row = self.focused_control()?;
+        self.app
+            .on_open_row(row.table_id?, row.table_row_key.as_ref()?)
+    }
+
     fn open_focused(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, msg)) = self.row_open() {
+            if !self.reveal_hidden_action("open", cx) && !self.refuse_changed_dialog(cx) {
+                self.set_status(String::new());
+                self.dispatch_app_msg(msg, cx);
+            }
+            return;
+        }
         let opens = self.focused_control().is_some_and(|c| {
             c.opens_picker
                 || matches!(
@@ -4334,6 +4430,16 @@ impl<A: ModalApp> ModalShell<A> {
         } else {
             self.set_status("Nothing to open here".into());
             self.ask_for_row();
+        }
+    }
+
+    fn delete_rows(&mut self, table: &'static str, msg: A::Msg, cx: &mut Context<Self>) {
+        if self.app.keeps_marks_on_delete(table) {
+            // The app asks first, so nothing is deleted yet.
+            self.last_change = Some(Repeat::Delete);
+            self.dispatch_from_value(msg, cx);
+        } else {
+            self.delete_with(msg, cx);
         }
     }
 
@@ -5567,7 +5673,8 @@ impl<A: ModalApp> ModalShell<A> {
             "capture" => self.run_shell_command("capture-resume", cx),
             "help" | "?" => self.open_help_overlay(cx),
             other => {
-                if let Some(sc) = self.screens.iter().find(|s| s.slug == other) {
+                let mut screens = self.screens.iter().filter(|_| self.has_tabs());
+                if let Some(sc) = screens.find(|s| s.slug == other) {
                     let sid = sc.id;
                     self.switch_screen(sid, cx);
                 } else {
@@ -5579,7 +5686,10 @@ impl<A: ModalApp> ModalShell<A> {
 
     fn expire_local_commands(&mut self, reason: String) {
         let id = OverlayId::new("palette");
-        if self.pending_local.is_none() && !self.overlays.contains(&id) {
+        if self.pending_local.is_none()
+            && self.pending_leader.is_empty()
+            && !self.overlays.contains(&id)
+        {
             return;
         }
         let reason = if reason.trim().is_empty() {
@@ -5590,6 +5700,16 @@ impl<A: ModalApp> ModalShell<A> {
         let current = self.app.local_keymap(self.screen);
         let retained =
             |key: char, label: &str| current.lookup(key).is_some_and(|b| b.label == label);
+        let everywhere = self.app.leader_keymap();
+        let retained_everywhere = |keys: &str, label: &str| {
+            let mut bound = everywhere.entries().iter();
+            bound.any(|b| b.keys == keys && b.label == label)
+        };
+        for b in &mut self.pending_leader {
+            if matches!(b.msg, ShellOrAppMsg::App(_)) && !retained_everywhere(&b.keys, &b.label) {
+                b.msg = ShellOrAppMsg::Expired(reason.clone());
+            }
+        }
         if let Some(guide) = &mut self.pending_local {
             for b in guide {
                 if matches!(b.msg, ShellOrAppMsg::App(_)) && !retained(b.key, &b.label) {
@@ -5608,13 +5728,16 @@ impl<A: ModalApp> ModalShell<A> {
             && let ActiveOverlaySpec::Picker(picker) = &mut body.spec
         {
             for entry in &mut picker.entries {
-                if let Some(key) = entry
-                    .key
-                    .strip_prefix("local:")
-                    .and_then(|k| k.parse::<char>().ok())
-                    && matches!(entry.on_pick, ShellOrAppMsg::App(_))
-                    && !retained(key, &entry.label)
-                {
+                let gone = if let Some(keys) = entry.key.strip_prefix("leader:") {
+                    !retained_everywhere(keys, &entry.label)
+                } else {
+                    entry
+                        .key
+                        .strip_prefix("local:")
+                        .and_then(|k| k.parse::<char>().ok())
+                        .is_some_and(|key| !retained(key, &entry.label))
+                };
+                if gone && matches!(entry.on_pick, ShellOrAppMsg::App(_)) {
                     // Keep the original label and keys for layout while the
                     // palette is open. The action and its payload are retired.
                     entry.yank = YankPayload::inline(reason.clone());
@@ -5664,6 +5787,72 @@ impl<A: ModalApp> ModalShell<A> {
         };
     }
 
+    /// Keep the commands that the Space menu shows, as [Self::start_local_leader]
+    /// does. A dialog keeps the app's own out of reach.
+    fn start_leader(&mut self) {
+        self.pending_leader = if self.overlays.is_empty() {
+            self.app
+                .leader_keymap()
+                .into_entries()
+                .into_iter()
+                .map(|b| LeaderBinding {
+                    keys: b.keys,
+                    label: b.label,
+                    msg: ShellOrAppMsg::App(b.msg),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.mode = ModalMode::UiNormal {
+            count: None,
+            pending: Some(PendingUiChord::Leader(Vec::new())),
+            drilled_in: false,
+        };
+    }
+
+    pub(crate) fn leader_help(&self) -> Vec<(String, String)> {
+        let app = self.app.leader_keymap().into_entries();
+        app.into_iter()
+            .map(|b| (format!("SPC {}", b.keys), b.label))
+            .chain(
+                ShellCmd::ALL
+                    .iter()
+                    .filter(|c| self.show_ux_toggles || !c.is_ux_toggle())
+                    .filter(|c| self.has_tabs() || !c.changes_screen())
+                    .map(|c| (c.keys(), c.label().to_owned())),
+            )
+            .collect()
+    }
+
+    fn leader_prefix(&self) -> Option<&[String]> {
+        match &self.mode {
+            ModalMode::UiNormal {
+                pending: Some(PendingUiChord::Leader(prefix)),
+                ..
+            } => Some(prefix),
+            _ => None,
+        }
+    }
+
+    fn leader_menu(&self, prefix: &[String]) -> Vec<WhichKeyEntry> {
+        let sable = ShellCmd::ALL
+            .iter()
+            .filter(|cmd| self.is_shell_cmd_visible(**cmd))
+            .filter_map(|cmd| Some((cmd.leader()?, cmd.label())));
+        let app = self
+            .pending_leader
+            .iter()
+            .filter(|b| matches!(b.msg, ShellOrAppMsg::App(_)))
+            .map(|b| (b.keys.as_str(), b.label.as_str()));
+        let bindings: Vec<_> = sable
+            .chain(app)
+            .map(|(keys, label)| BindingSpec::new(keys, label).leader(keys))
+            .collect();
+        let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
+        leader_entries(&bindings, &prefix, &universal_leader_groups())
+    }
+
     fn handle_leader_key(&mut self, mut path: Vec<String>, key: &str, cx: &mut Context<Self>) {
         let on_page = self.overlays.is_empty();
         if on_page && path.is_empty() && key == "m" {
@@ -5671,13 +5860,13 @@ impl<A: ModalApp> ModalShell<A> {
             cx.notify();
             return;
         }
-        if on_page && path.is_empty() && key == "tab" {
+        let changes_screen = on_page && path.is_empty() && self.has_tabs();
+        if changes_screen && key == "tab" {
             self.mode = self.rest_mode();
             self.switch_screen(self.previous_screen, cx);
             return;
         }
-        if on_page
-            && path.is_empty()
+        if changes_screen
             && let Ok(num) = key.parse::<usize>()
             && num >= 1
             && num <= self.screens.len()
@@ -5689,6 +5878,14 @@ impl<A: ModalApp> ModalShell<A> {
         }
         path.push(key.to_owned());
         let joined = path.join(" ");
+        if let Some(at) = self.pending_leader.iter().position(|b| b.keys == joined) {
+            let command = self.pending_leader.swap_remove(at);
+            self.mode = self.rest_mode();
+            self.set_status(String::new());
+            self.dispatch_shell_or_app(command.msg, cx);
+            cx.notify();
+            return;
+        }
         let bindings = universal_leader_bindings();
         if let Some(exact) = bindings
             .iter()
@@ -5706,9 +5903,12 @@ impl<A: ModalApp> ModalShell<A> {
             return;
         }
         let prefix = format!("{joined} ");
+        let app_keys = self.pending_leader.iter().map(|b| b.keys.as_str());
         if bindings
             .iter()
-            .any(|b| b.leader.as_deref().is_some_and(|l| l.starts_with(&prefix)))
+            .filter_map(|b| b.leader.as_deref())
+            .chain(app_keys)
+            .any(|keys| keys.starts_with(&prefix))
         {
             self.mode = ModalMode::UiNormal {
                 count: None,
@@ -6202,7 +6402,7 @@ impl<A: ModalApp> ModalShell<A> {
                     {
                         self.end_range();
                         self.set_status(String::new());
-                        self.delete_with(msg, cx);
+                        self.delete_rows(tid, msg, cx);
                     }
                 }
                 _ => {
@@ -6262,7 +6462,8 @@ impl<A: ModalApp> ModalShell<A> {
         if let Some(chord) = pending {
             match chord {
                 PendingUiChord::Leader(path) => {
-                    if raw == "escape" {
+                    let held = ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform;
+                    if raw == "escape" || held {
                         self.mode = self.rest_mode();
                     } else {
                         let tok = if raw == "space" {
@@ -6283,13 +6484,8 @@ impl<A: ModalApp> ModalShell<A> {
                     if let Some(c) = ch {
                         match c {
                             '?' => self.open_help_overlay(cx),
-                            'q' => {}
                             ' ' => {
-                                self.mode = ModalMode::UiNormal {
-                                    count: None,
-                                    pending: Some(PendingUiChord::Leader(Vec::new())),
-                                    drilled_in: false,
-                                };
+                                self.start_leader();
                             }
                             ':' => self.edit_command_line(String::new()),
                             '/' => {
@@ -6304,7 +6500,7 @@ impl<A: ModalApp> ModalShell<A> {
                                 {
                                     self.set_status(String::new());
                                     self.run_local_command(b, cx);
-                                } else {
+                                } else if other != 'q' {
                                     self.set_status(format!(", {other} is undefined"));
                                 }
                             }
@@ -6471,6 +6667,8 @@ impl<A: ModalApp> ModalShell<A> {
                 } else if self.undo_empty_filter(cx) {
                 } else if in_dialog {
                     self.dismiss_top_overlay(cx);
+                } else if let Some(msg) = self.app.on_back(self.screen) {
+                    self.dispatch_app_msg(msg, cx);
                 }
             }
             (_, Some('q')) if in_dialog => {
@@ -6491,13 +6689,7 @@ impl<A: ModalApp> ModalShell<A> {
                     self.go_to(&stops[next % n], cx);
                 }
             }
-            ("space", _) | (_, Some(' ')) => {
-                self.mode = ModalMode::UiNormal {
-                    count: None,
-                    pending: Some(PendingUiChord::Leader(Vec::new())),
-                    drilled_in: false,
-                };
-            }
+            ("space", _) | (_, Some(' ')) => self.start_leader(),
             (_, Some(',')) if in_dialog => {
                 self.set_status("Page commands wait until you close this".into());
             }
@@ -6990,6 +7182,10 @@ impl<A: ModalApp> ModalShell<A> {
                     .map(|b| (b.key, b.label.clone()))
                     .collect()
             }),
+            leader_menu: self.leader_prefix().map(|prefix| {
+                let entries = self.leader_menu(prefix).into_iter();
+                entries.map(|e| (e.key, e.label)).collect()
+            }),
             active_hints_count: active_hints.len(),
             active_hints,
             visible_targets,
@@ -7124,6 +7320,7 @@ impl<A: ModalApp> ModalShell<A> {
     /// everywhere. The bar cuts whole hints from the end when it is narrow.
     fn key_hints(&self) -> String {
         let mut hints: Vec<&str> = Vec::new();
+        let other_open = self.row_open().map(|(label, _)| format!("o {label}"));
         if let Some(c) = self.focused_control() {
             match &c.kind {
                 TargetKind::VimField { .. } => hints.extend(["Enter to type", "e Vim Normal"]),
@@ -7136,14 +7333,19 @@ impl<A: ModalApp> ModalShell<A> {
                 TargetKind::CollectionRow { .. } => {
                     let opens = c.on_activate.is_some();
                     match self.part {
+                        RowPart::Check if other_open.is_some() => hints.push("Enter or x mark"),
                         RowPart::Check if opens => hints.extend(["Enter or x mark", "o open"]),
                         RowPart::Check => hints.push("Enter or x mark"),
                         part @ RowPart::Cell(_) if c.cell_edit(part).is_some() => {
                             hints.extend(["Enter edit", "x mark"]);
                         }
+                        _ if opens && other_open.is_some() => {
+                            hints.extend(["Enter open", "x mark"])
+                        }
                         _ if opens => hints.extend(["Enter or o open", "x mark"]),
                         _ => hints.push("x mark"),
                     }
+                    hints.extend(other_open.as_deref());
                     hints.push("v range");
                     if !c.parts.is_empty() {
                         hints.push("w/b along the row");
@@ -7173,6 +7375,8 @@ impl<A: ModalApp> ModalShell<A> {
         }
         if !self.overlays.is_empty() {
             hints.push("Esc close");
+        } else if self.part.column().is_none() && self.app.on_back(self.screen).is_some() {
+            hints.push("Esc back");
         }
         hints.push("Ctrl+t text mode");
         if self.feedback.is_some() {
@@ -7180,6 +7384,24 @@ impl<A: ModalApp> ModalShell<A> {
         }
         hints.extend(["f jump", "Space commands", "? help"]);
         hints.join(" · ")
+    }
+
+    fn toolbar_note(&self, name: &str, text: String, covered: bool, cx: &App) -> gpui::Div {
+        let text = selection::passive(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(cx.theme().colors.fg_muted),
+            text,
+        );
+        let note = selection::scope(div(), &self.bounds_book, PaneId::Toolbar, None);
+        if covered {
+            note.child(text)
+        } else {
+            note.child(probe_named_region(&self.bounds_book, name, None, text).min_w_0())
+        }
     }
 
     fn render_capture_bar(&self, spec: &CaptureSpec<A::Msg>, cx: &App) -> AnyElement {
@@ -8288,10 +8510,11 @@ impl<A: ModalApp> ModalShell<A> {
                 .id("sable-custom-body")
                 .w_full()
                 .min_h_0()
-                .max_h(px(520.0));
+                .when(!spec.fits_content, |body| body.max_h(px(520.0)));
                 let (body, thumb) = if own_scroll {
+                    let height = (!spec.fits_content).then_some(spec.scroll_height_px);
                     let body = body
-                        .h(px(spec.scroll_height_px))
+                        .when_some(height, |body, height| body.h(px(height)))
                         .flex()
                         .flex_col()
                         .overflow_hidden();
@@ -8322,7 +8545,11 @@ impl<A: ModalApp> ModalShell<A> {
                     div()
                         .id("sable-custom-card")
                         .w(px(spec.width_px.min((book.viewport().w - 32.).max(0.))))
-                        .max_h(px((book.viewport().h - 24.).clamp(0., 640.)))
+                        .max_h(px(if spec.fits_content {
+                            book.viewport().h * 0.85
+                        } else {
+                            (book.viewport().h - 24.).clamp(0., 640.)
+                        }))
                         .p(px(16.0))
                         .rounded(px(8.0))
                         .bg(colors.overlay)
@@ -8459,11 +8686,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                     out
                 } else if active_tab == "edit" {
-                    ShellCmd::ALL
-                        .iter()
-                        .filter(|c| self.show_ux_toggles || !c.is_ux_toggle())
-                        .map(|c| (c.keys(), c.label().to_owned()))
-                        .collect()
+                    self.leader_help()
                 } else {
                     let mut navigation: Vec<(String, String)> = vec![
                         (
@@ -8572,7 +8795,7 @@ impl<A: ModalApp> ModalShell<A> {
                             ", :".into(),
                             "Run a command of this screen, or type one".into(),
                         ),
-                        ("Esc".into(), "Step back, or close a dialog".into()),
+                        ("Esc".into(), "Step back, close a dialog or leave the page".into()),
                     ];
                     if self.has_capture() {
                         navigation.push(("Space c".into(), "Resume capture mode after Esc".into()));
@@ -8687,6 +8910,8 @@ impl<A: ModalApp> Render for ModalShell<A> {
             self.app.local_keymap(self.screen)
         });
         #[cfg(any(test, feature = "testkit"))]
+        crate::key_log::bound_everywhere(|| self.app.leader_keymap());
+        #[cfg(any(test, feature = "testkit"))]
         crate::key_log::said(
             self.current_screen_spec().title,
             &self.displayed_status(),
@@ -8710,6 +8935,14 @@ impl<A: ModalApp> Render for ModalShell<A> {
             }
         ) {
             self.pending_local = None;
+        }
+        if self.leader_prefix().is_none() {
+            self.pending_leader.clear();
+        }
+        let title = self.app.window_title();
+        if title != self.title {
+            window.set_window_title(title.as_deref().unwrap_or(&self.default_title));
+            self.title = title;
         }
         if self.mode.hint_session().is_none() {
             self.hints.clear();
@@ -8826,21 +9059,46 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let mut toolbar = SableToolbar::new().compact(compact_buttons);
         let mut toolbar_controls: Vec<RegisteredControl<A::Msg>> = Vec::new();
         let mut overlay_open = !self.overlays.is_empty();
+        let toolbar_text = self.app.toolbar_text().filter(|text| !text.is_empty());
         // Preserve every tab stop on narrow desktops. Keep the full
         // names for search, hints and the command palette.
         let compact_tabs = self.screens.len() > 1
             && self
                 .screens
                 .iter()
-                .map(|sc| 48. + sc.title.chars().count() as f32 * 7.)
+                .map(|sc| {
+                    let count = self.app.screen_count(sc.id).map_or(0, count_chars);
+                    48. + (sc.title.chars().count() + count) as f32 * 7.
+                })
                 .sum::<f32>()
+                + toolbar_text.as_ref().map_or(0., |text| {
+                    (text.chars().count() as f32 * 6. + 16.).min(TOOLBAR_TEXT_ROOM)
+                })
                 + 220.
                 > viewport_w;
-        for (idx, sc) in self.screens.iter().enumerate() {
+        let names_open_tab = viewport_w > 460.;
+        let shows_counts = !compact_tabs
+            || self
+                .screens
+                .iter()
+                .map(|sc| {
+                    let count = self.app.screen_count(sc.id).map_or(0, count_chars);
+                    let title = if names_open_tab && sc.id == self.screen {
+                        sc.title.chars().count() + 3
+                    } else {
+                        0
+                    };
+                    30. + (count + title) as f32 * 7.
+                })
+                .sum::<f32>()
+                + 200.
+                <= viewport_w;
+        let tabs = self.screens.iter().filter(|_| self.has_tabs());
+        for (idx, sc) in tabs.enumerate() {
             let tid = format!("nav:screen:{}", sc.slug);
             let lbl = format!("{} · {}", idx + 1, sc.title);
             let caption = if compact_tabs {
-                if sc.id == self.screen && viewport_w > 460. {
+                if sc.id == self.screen && names_open_tab {
                     lbl.clone()
                 } else {
                     (idx + 1).to_string()
@@ -8850,17 +9108,27 @@ impl<A: ModalApp> Render for ModalShell<A> {
             };
             let v = view.clone();
             let sid = sc.id;
-            let btn = if sc.id == self.screen {
-                SableButton::new(SharedString::from(tid.clone()), caption.clone())
-                    .style(ButtonStyle::Primary)
-            } else {
-                SableButton::new(SharedString::from(tid.clone()), caption.clone())
-                    .style(ButtonStyle::Ghost)
-            }
-            .tab()
-            .compact(compact_buttons)
-            .focused(!overlay_open && self.focused_id == tid)
-            .on_click(move |_, _, cx| v.update(cx, |s, cx| s.switch_screen(sid, cx)));
+            let count = self
+                .app
+                .screen_count(sid)
+                .filter(|_| shows_counts)
+                .map(|n| {
+                    let name = format!("count:{}", sc.slug);
+                    self.toolbar_note(&name, n.to_string(), overlay_open, cx)
+                        .flex_shrink_0()
+                });
+            // A count that changes under a press leaves the tab the same.
+            let btn = SableButton::for_action(&tid, &lbl, caption.into())
+                .style(if sc.id == self.screen {
+                    ButtonStyle::Primary
+                } else {
+                    ButtonStyle::Ghost
+                })
+                .suffix(count)
+                .tab()
+                .compact(compact_buttons)
+                .focused(!overlay_open && self.focused_id == tid)
+                .on_click(move |_, _, cx| v.update(cx, |s, cx| s.switch_screen(sid, cx)));
             toolbar = toolbar.child(
                 probe_target(
                     &self.bounds_book,
@@ -8890,7 +9158,19 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let colors_tb = cx.theme().colors.clone();
         // Allocate the three actions their intrinsic widths. Only the tab
         // captions and optional experiment labels can give up space.
-        toolbar = toolbar.child(div().flex_1().min_w_0());
+        toolbar = toolbar.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .children(toolbar_text.map(|text| {
+                    self.toolbar_note("toolbar", text, overlay_open, cx)
+                        .min_w_0()
+                        .px(px(8.))
+                })),
+        );
         if self.show_ux_toggles {
             let ux_f1 = format!("F1 Field: {}", self.ux.field_coupling.short());
             let ux_f2 = format!("F2 Nav: {}", self.ux.nav_topology.short());
@@ -9817,23 +10097,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         {
             let panel = match chord {
                 PendingUiChord::Leader(prefix) => {
-                    let hidden_leaders: Vec<&'static str> = ShellCmd::ALL
-                        .iter()
-                        .copied()
-                        .filter(|c| !self.is_shell_cmd_visible(*c))
-                        .filter_map(ShellCmd::leader)
-                        .collect();
-                    let entries: Vec<WhichKeyEntry> = which_key_for_leader(prefix)
-                        .into_iter()
-                        .filter(|e| {
-                            let full = if prefix.is_empty() {
-                                e.key.clone()
-                            } else {
-                                format!("{} {}", prefix.join(" "), e.key)
-                            };
-                            !hidden_leaders.iter().any(|h| *h == full)
-                        })
-                        .collect();
+                    let entries = self.leader_menu(prefix);
                     let lbl = if prefix.is_empty() {
                         "SPC".into()
                     } else {
@@ -10375,6 +10639,7 @@ pub fn run_app_with<A: ModalApp + 'static>(app: A, opts: BootOptions) {
                 let view = cx.new(|cx| {
                     let mut shell = ModalShell::new(app, Some(window), cx);
                     shell.set_show_ux_toggles(show_ux_toggles);
+                    shell.default_title.clone_from(&opts.app_id);
                     if let Some(dir) = feedback_dir {
                         shell.feedback = Some(feedback::Feedback::new(dir.into(), opts.app_id));
                     }
@@ -10406,6 +10671,13 @@ pub fn run_app_with<A: ModalApp + 'static>(app: A, opts: BootOptions) {
                 cx.activate(true);
             }
         });
+}
+
+/// The most that the app's text in the top bar can take from the tab titles.
+const TOOLBAR_TEXT_ROOM: f32 = 180.;
+
+fn count_chars(count: usize) -> usize {
+    count.to_string().len() + 1
 }
 
 const TYPE_AT_END: &str = "<Esc>GA";

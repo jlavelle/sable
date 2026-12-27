@@ -32,6 +32,6 @@ Associate Review with its table. Remove one while confirming. Enter should reach
 
 Use `ctx.set_table_filter("jobs", "")` on Clear. In Review, `ctx.table_selection("jobs")` returns the current partition. `matching` has string keys in view order. `hidden` holds the rest. `ctx.selected_keys("jobs")` gives just the matching slice. Without a mounted table they are `None` and empty. Store submitted keys.
 
-A count in a button label moves its neighbors, so put it beside them. Filter matching keys by eligibility. Keep list and order for [confirmation](confirm.md). Recheck both first. A claim can change recipients but not the total. Retire that decision and say why. Preserve failed and hidden marks. Name the retry set.
+A count in a button label moves its neighbors, so put it beside them. Filter matching keys by eligibility. Keep list and order for [confirmation](confirm.md). Recheck both first. A claim can change recipients but not the total. Retire that decision and say why. Keep failed and hidden marks. Name the retries.
 
-Test the requests. Mark A, B, C. Hide C, sort B first, cancel. Submit B and A, fail B, retry B alone. Reveal C, untouched. `dd` calls `ModalApp::on_delete_selected` with matching marks and consumes them, else with the focused row. See [input tests](testing.md).
+Test it. Mark A, B, C. Hide C, sort B first, cancel. Submit B and A, fail B, retry B alone. Reveal C, untouched. `dd` sends matching marks, else the row, to `on_delete_selected` and clears them. To confirm first, [keep them](app-wide.md). See [input tests](testing.md).

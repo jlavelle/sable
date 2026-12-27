@@ -17,6 +17,7 @@ impl fmt::Display for Screen {
 enum Msg {
     Open,
     CheckFocus,
+    Raise,
     ReadImage,
     GotImage(Option<ClipboardImage>),
 }
@@ -55,6 +56,7 @@ impl ModalApp for HostApiApp {
         match msg {
             Msg::Open => ctx.open_url("https://example.invalid/item/42"),
             Msg::CheckFocus => self.last_active = Some(ctx.is_window_active()),
+            Msg::Raise => ctx.activate_window(),
             Msg::ReadImage => ctx.read_clipboard_image(Msg::GotImage),
             Msg::GotImage(img) => self.last_image = Some(img),
         }
@@ -95,4 +97,19 @@ fn host_apis_open_url_window_active_and_clipboard_image() {
             bytes: vec![0x89, b'P', b'N', b'G'],
         }))
     );
+}
+
+#[test]
+fn an_app_can_bring_its_window_to_the_front() {
+    let mut h = ShellTestHarness::new(HostApiApp::default());
+    for (active, msg, after) in [
+        (false, Msg::Open, false),
+        (false, Msg::Raise, true),
+        (true, Msg::Raise, true),
+    ] {
+        h.set_window_active(active);
+        h.dispatch_app_msg(msg);
+        h.dispatch_app_msg(Msg::CheckFocus);
+        assert_eq!(h.read_shell(|s, _| s.app().last_active), Some(after));
+    }
 }

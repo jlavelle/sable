@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Compare the `,` keys of every screen in the examples and the demo.
+"""Compare the app keys of every screen in the examples and the demo.
+
+They are the `,` keys and the ones that an app adds after Space.
 
 Without an argument it runs their tests to see every state of each screen. Pass
 a directory that earlier tests filled through SABLE_KEY_LOG to read that.
@@ -26,13 +28,18 @@ FRAMEWORK = [
 ]
 
 
+def shown(entry):
+    key = entry["key"]
+    return f"`{key}`" if key.startswith("SPC ") else f"`,{key}`"
+
+
 def conflicts(entries):
     names = {e["shared"]: e for e in entries if "shared" in e}
     bound = [e for e in entries if "action" in e]
     problems = set()
 
     def say(name, first, second):
-        places = sorted((f"`,{e['key']}` on {e['screen']}" for e in (first, second)))
+        places = sorted((f"{shown(e)} on {e['screen']}" for e in (first, second)))
         problems.add(f"{name} has two keys: {places[0]} and {places[1]}. Give it one.")
 
     actions = defaultdict(list)
@@ -46,7 +53,7 @@ def conflicts(entries):
                 if entry["action"] is None:
                     problems.add(
                         f"{name} is `,{shared['key']}` everywhere, but {entry['screen']} binds"
-                        f" {label} to `,{entry['key']}`. Use bind_shared(SharedAction::{shared['shared']}, msg)."
+                        f" {label} to {shown(entry)}. Use bind_shared(SharedAction::{shared['shared']}, msg)."
                     )
         actions[name].append(entry)
         for pattern, keys in FRAMEWORK:
@@ -69,7 +76,7 @@ def conflicts(entries):
 
 def repeats(entry, keys):
     return (
-        f"`,{entry['key']}` on {entry['screen']} ({entry['label']}) repeats `{keys}`,"
+        f"{shown(entry)} on {entry['screen']} ({entry['label']}) repeats `{keys}`,"
         " which works on every screen. Remove it."
     )
 
@@ -118,6 +125,11 @@ def self_test():
         [bind("Actions", "e", "Finish save"), bind("Settings", "x", "Finish save for Basel")],
         "Actions", "Settings",
     )
+    check(
+        [bind("every screen", "SPC n", "New note"), bind("Notes", "n", "New note")],
+        "`SPC n` on every screen", "`,n` on Notes",
+    )
+    check([bind("every screen", "SPC y", "Undo")], "`SPC y` on every screen (Undo) repeats `u`")
     check([bind("Board", "a", "Clear all filters")], "`SPC s c`")
     check([bind("Board", "u", "Undo")], "`u`")
     run = {"screen": "Colors", "key": "t", "label": "Flip", "repeats": "SPC t t"}

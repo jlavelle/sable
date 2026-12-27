@@ -97,7 +97,7 @@ fn the_command_sweep_accepts_a_bounded_dialog() {
     sable::testkit::verify_local_commands::<Report<true>>(320., 360.);
 }
 #[test]
-#[should_panic(expected = "command r, 320x360")]
+#[should_panic(expected = "command , r, 320x360")]
 fn the_command_sweep_finds_an_unbounded_dialog() {
     sable::testkit::verify_local_commands::<Report<false>>(320., 360.);
 }

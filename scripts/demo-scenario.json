@@ -69,6 +69,20 @@
     }
   },
   {
+    "name": "app-key-in-the-command-menu",
+    "keys": "escape escape space",
+    "expect": {
+      "overlays": [],
+      "leader_menu": {
+        "r": "Rate the next PR",
+        "w": "window/split"
+      },
+      "regions_in_view": [
+        "count:triage"
+      ]
+    }
+  },
+  {
     "name": "command-palette-fuzzy",
     "keys": "escape space space r e s",
     "expect": {

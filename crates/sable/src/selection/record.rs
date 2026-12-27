@@ -400,6 +400,7 @@ impl TextBook {
         Some(line.clone().map(|c| c.start).min()?..line.map(|c| c.end).max()?)
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn screen_text(&self) -> String {
         let mut doc = Document::default();
         for part in &self.0.borrow().parts {

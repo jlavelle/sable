@@ -1,6 +1,6 @@
 //! Read a bounded log by stable item key. The child layout that is about to
 //! paint supplies the new offset, so there is no intervening displaced frame.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use gpui::{
     Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, canvas,
@@ -25,7 +25,11 @@ pub(crate) struct LogState {
     keys: Vec<String>,
     pending: HashSet<String>,
     held: Option<(usize, usize)>,
+    pub(super) headings: HeadingHeights,
 }
+
+/// The height of the heading above a table row that starts a group.
+pub(super) type HeadingHeights = Rc<RefCell<HashMap<String, Pixels>>>;
 
 impl LogState {
     fn update(&mut self, next: Vec<String>, following: bool) -> usize {
@@ -105,7 +109,7 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
             unseen = state.update(keys, following);
         }
         LiveLog {
-            body: self.render_scroll_content(id, rows, target, anchor),
+            body: self.render_scroll_content(id, rows, target, anchor, ScrollFit::Fill),
             following,
             unseen,
         }
@@ -155,6 +159,13 @@ impl LogState {
             .is_some_and(|(was, now)| before + now == after + was)
     }
 
+    pub(crate) fn heading_above(&self, key: &str) -> Option<f32> {
+        self.headings
+            .borrow()
+            .get(key)
+            .map(|height| logical(*height))
+    }
+
     pub(super) fn hold_table(
         &mut self,
         keys: Vec<String>,
@@ -162,13 +173,17 @@ impl LogState {
         handle: &ScrollHandle,
     ) -> Option<Anchor> {
         let old = std::mem::replace(&mut self.keys, keys);
+        let headings = std::mem::take(&mut self.headings);
         self.held = None;
         if handle.offset().y >= px(0.) {
             return None;
         }
         let (was, now) = row_to_hold(&old, &self.keys, handle.top_item())?;
         self.held = Some((was, now));
-        let inset = handle.bounds_for_item(was)?.top() + handle.offset().y - handle.bounds().top();
+        // A row can become or stop being the first of its group.
+        let heading = headings.borrow().get(&old[was]).copied();
+        let top = handle.bounds_for_item(was)?.top() + heading.unwrap_or_default();
+        let inset = top + handle.offset().y - handle.bounds().top();
         Some(Anchor::on(rows.get_mut(now)?, inset))
     }
 }

@@ -1,6 +1,6 @@
 # LocalKeymap, text mode and CaptureSpec
 
-`Space Space` opens the palette, `,` or `Space m` the local commands. Both keep the messages they showed. Recheck eligibility in `update`. If a record disappears, `ctx.expire_local_commands(reason)` retires its commands, and their keys report the reason.
+`Space Space` opens the palette, `,` or `Space m` the local commands. [Some keys](app-wide.md) work everywhere. Menus keep the messages they showed. Recheck eligibility in `update`. If it goes, `ctx.expire_local_commands(reason)` retires its commands, and their keys report the reason.
 
 ```rust
 use sable::prelude::*;
@@ -15,7 +15,7 @@ fn keys(job: Option<u64>) -> LocalKeymap<u64> {
 }
 ```
 
-`SharedAction` brings the key and name that every screen uses: Wrap `,w`, Narrow `,n`, Save `,s`, Review `,r`. `bind` refuses `w` and `n`. Bind nothing the [framework keys](keys.md) do, such as undo, the theme or clearing a filter.
+`SharedAction` sets one key and name for all screens: Wrap `,w`, Narrow `,n`, Save `,s`, Review `,r`. `bind` refuses `w`, `n`, Space and `: / ?`. Unbound, `q` closes the menu. Repeat no [framework key](keys.md), such as undo.
 
 | Context | Keys |
 | --- | --- |
@@ -28,6 +28,6 @@ Use Capture only after comparing a sustained task and error recovery against Nor
 
 Declare `scroll_target(clip_id)`. The shell reserves `J K` and routes them and `Ctrl+d/u` on actual vertical overflow. Test the same clip short, tall, short and removed. Check `capture.scroll_target`, the legend and both panes' offsets after each key.
 
-For a race test, inspect `h.observe().local_commands` before and after the reply. It is `None` outside the local guide. Search the palette by name and by a missing ID. Queries with digits require a contiguous match.
+For a race test, inspect `h.observe().local_commands` before and after the reply. It is `None` outside the local guide. Search the palette by name and a missing ID. Digits need a contiguous match.
 
 See [editing](editing.md), [text](text.md) and [the harness](testing.md).

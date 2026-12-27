@@ -10,7 +10,7 @@ enum Msg {
 }
 
 #[derive(Default)]
-struct Notice(Vec<&'static str>);
+struct Notice(Vec<&'static str>, bool);
 
 const SECOND: &str = "the replacement bus timetable for every stop between Olten and Basel";
 
@@ -38,12 +38,26 @@ impl ModalApp for Notice {
     fn view(&self, _: Self::Screen, ui: &mut UiFrame<Msg>) -> El {
         let plain = |text: &str| TextSpan::new(SpanStyle::Plain, text).into();
         let above = ui.action_button("above", "Above", None, Msg::Press);
+        let (read, why) = if self.1 {
+            let word = |style, text| TextSpan::new(style, text);
+            let words = vec![
+                word(SpanStyle::Mark, "the re"),
+                word(SpanStyle::Plain, "as"),
+                word(SpanStyle::Mark, "on"),
+            ];
+            let why = ParagraphSpan::link_spans("why", words, Msg::Follow("why"));
+            (word(SpanStyle::Mark, "Read ").into(), why)
+        } else {
+            let why = ParagraphSpan::link("why", "the reason", Msg::Follow("why"));
+            (plain("Read "), why)
+        };
         let paragraph = ui.link_paragraph(
             "notice",
             TypeStyle::new(TextRole::Body),
             vec![
-                plain("Trains are late. Read "),
-                ParagraphSpan::link("why", "the reason", Msg::Follow("why")),
+                plain("Trains are late. "),
+                read,
+                why,
                 plain(" or see "),
                 ParagraphSpan::link("bus", SECOND, Msg::Follow("bus")),
                 plain(". Staff can help."),
@@ -144,4 +158,35 @@ fn only_the_link_under_the_pointer_is_followed() {
     h.click_at(wrapped.x + 20., wrapped.bottom() - 6.);
     assert_eq!(h.observe().focused_id, "notice:bus");
     h.read_app(|a| assert_eq!(a.0, ["why", "bus"]));
+}
+
+#[test]
+fn a_link_with_marked_words_is_still_one_link() {
+    let mut plain = notice();
+    let mut h = ShellTestHarness::with_viewport(Notice(Vec::new(), true), 400., 520.);
+    follow(
+        &mut h,
+        &[
+            ("j", "notice:why"),
+            ("w", "notice:bus"),
+            ("b", "notice:why"),
+        ],
+    );
+    let ids = |h: &mut ShellTestHarness<Notice>| {
+        let seen = h.observe();
+        seen.target_bounds.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&mut h), ids(&mut plain));
+    let link = h.target_bounds("notice:why");
+    assert_eq!(link, plain.target_bounds("notice:why"));
+    h.dispatch_key_tokens("y y");
+    assert_eq!(h.clipboard_text().as_deref(), Some("the reason"));
+    for x in [3., link.w / 2., link.w - 3.] {
+        h.click_at(link.x + x, link.y + link.h / 2.);
+        assert_eq!(h.observe().focused_id, "notice:why");
+    }
+    h.dispatch_key_tokens("f");
+    let keys = h.hint_keys_for("notice:why").unwrap();
+    h.dispatch_key_tokens(&keys);
+    h.read_app(|a| assert_eq!(a.0, ["why"; 4]));
 }

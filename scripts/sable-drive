@@ -61,7 +61,7 @@ EXPECT_FIELDS = {
     "targets_include": "IDs", "targets_exclude": "IDs", "regions_in_view": "IDs",
     "targets_in_view": "IDs", "focus_in_viewport": "bool", "viewport": "width and height", "display_scale": "positive number", "zoom_percent": "positive number",
     "theme": "string", "status_msg": "string", "app": "object",
-    "local_commands": "command labels or null", "active_hints": "labels by ID",
+    "local_commands": "command labels or null", "leader_menu": "labels by ID or null", "active_hints": "labels by ID",
     "hints_min": "number", "selected_count": "number", "scroll_below_gt": "number",
     "bottom_split_visible": "bool", "bottom_split_height_gt": "number", "aside_width_gt": "number",
     "form_region_id": "optional ID", "triage_filter": "string", "editing_cell_row": "optional ID",
@@ -99,6 +99,8 @@ def valid_shape(value, kind: str) -> bool:
             return isinstance(value, list) and len(value) == 2 and all(valid_shape(x, "positive number") for x in value)
         case "command labels or null":
             return value is None or (valid_shape(value, "labels by ID") and all(len(k) == 1 for k in value))
+        case "labels by ID or null":
+            return value is None or valid_shape(value, "labels by ID")
         case "labels by ID":
             return isinstance(value, dict) and all(
                 valid_shape(k, "id") and (v is None or valid_shape(v, "id")) for k, v in value.items()
@@ -231,6 +233,8 @@ def project_evidence(state: dict, step: dict, args) -> dict:
     # Keep the command snapshot that a subsequent key actually used.
     if "local_commands" in expect or state.get("local_commands") is not None:
         evidence["local_commands"] = state.get("local_commands")
+    if "leader_menu" in expect:
+        evidence["leader_menu"] = state.get("leader_menu")
     if "active_hints" in expect or (args.report_targets and state.get("active_hints")):
         evidence["active_hints"] = state.get("active_hints", {})
     if args.report_targets:
@@ -428,7 +432,7 @@ def check_step_assertions(state: dict, expect: dict) -> list[str]:
     if state.get("visible_target_count", 0) > 0 and state.get("focused_bounds") is None:
         errs.append(f"focused target {state.get('focused_id')!r} has focused_bounds=None")
 
-    for mapping in ("local_commands", "active_hints"):
+    for mapping in ("local_commands", "leader_menu", "active_hints"):
         if mapping not in expect:
             continue
         actual = state.get(mapping, _MISSING)

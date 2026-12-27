@@ -77,6 +77,10 @@ Pages, custom dialogs, confirmations and drawers share one dispatcher, so a key 
 - **`{` and `}` follow the layout.** Each press goes to the first item of the previous or next table, card or named region, and stops at the ends. If a form skips a group, wrap that group in `ui.region`.
 - **A dialog covers its page.** `Space` in a dialog opens the command menu without the commands that switch screens, move panes or belong to the page. `u` reverts only changes made in that dialog.
 
+A window that an app opens for one thing, such as one document, needs no tab. Return false from `ModalApp::has_tab` and start the app’s keys with `LeaderKeymap::for_app(self)`. The top bar then keeps its text and buttons without a tab, the commands that change the screen are gone, and `Space 1` to `Space 9` are free for the app. In an app with more than one screen, digits always belong to the tabs.
+
+When another process asks a running app to show something, for example over a socket, call `ctx.activate_window()` in the same update. The desktop decides what happens. On Wayland the app asks for an activation token with its own last key press or click. Without a recent one, Sway marks the window as urgent and leaves the focus where it is, and other compositors can show that the window wants attention. With one, Sway follows its `focus_on_window_activation` setting, which is `urgent` unless changed. So say in the window itself what arrived, and keep it there until someone looks. An app cannot pass on a token from the process that asked, because GPUI takes one only when the app starts.
+
 The same goes for size. `Ctrl++`, `Ctrl+-` and `Ctrl+0` zoom every app from 50% to 200%, on a page, in a dialog and while typing. The focused control, the caret and the top line of a scrolled text stay in view. Zoom takes room, so the layout answers as it does to a smaller window.
 
 In [Settings](examples.md#settings) at 640×360, press `}` until it stops. Every group should come into view. In [Advanced search](examples.md#list-and-detail), focus Has draft and try `x`, Enter and `Space t t`. The last one changes the theme and leaves the checkbox alone.
@@ -108,7 +112,7 @@ Drag over plain text to select it directly. Double-click to select a Vim word (`
 
 In text mode, a click on text positions the caret. Clicking a gap in the reading pane dismisses one step and keeps the caret. Click an editable field to leave text mode and type immediately. The first click on another control or outside the pane just leaves text mode. This keeps a click on Post from sending a draft. The status names the button to click again and clears on the next press. In Normal mode a click on a link follows it.
 
-Each link in `ui.link_paragraph` takes focus itself. The ring follows its words onto a second line and `f` puts a tag at each link. `w` `b` and `h` `l` step between the links of a paragraph. `j` and `k` leave it. The paragraph around them is plain text. Drag from inside a link to the words beside it and check that the range is selected without following the link.
+Each link in `ui.link_paragraph` takes focus itself. The ring follows its words onto a second line and `f` puts a tag at each link. `w` `b` and `h` `l` step between the links of a paragraph. `j` and `k` leave it. The paragraph around them is plain text. When a search match covers part of a link, or begins before it, build the link with `ParagraphSpan::link_spans` and give the matching words `SpanStyle::Mark`. It stays one link. Drag from inside a link to the words beside it and check that the range is selected without following the link.
 
 The read-only cursor uses `vim-engine-rs` for horizontal and word motions, Visual selection, yanking and register state. Sable supplies the displayed line geometry, grapheme boundaries, jump labels and pointer positions. `Ctrl+c` invokes the same Visual yank as `y`. With no selection, both keys perform Sable’s block copy.
 

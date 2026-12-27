@@ -20,6 +20,7 @@ pub enum DemoMsg {
     ApproveSelected,
     RerunSelected,
     ArchiveSelected,
+    RateNext,
     ArchiveKeys(Vec<String>),
     Undo,
     Redo,
@@ -637,6 +638,17 @@ impl ModalApp for DemoApp {
         km
     }
 
+    fn leader_keymap(&self) -> LeaderKeymap<Self::Msg> {
+        let mut keys = LeaderKeymap::new();
+        keys.bind("r", "Rate the next PR", DemoMsg::RateNext)
+            .unwrap();
+        keys
+    }
+
+    fn screen_count(&self, screen: Self::Screen) -> Option<usize> {
+        (screen == AppScreen::Triage).then_some(self.triage_items.len())
+    }
+
     fn capture(&self, screen: Self::Screen) -> Option<CaptureSpec<Self::Msg>> {
         if screen != AppScreen::Review {
             return None;
@@ -724,6 +736,7 @@ impl ModalApp for DemoApp {
                 }
             }
             DemoMsg::ArchiveKeys(ids) => self.archive(&ids, ctx),
+            DemoMsg::RateNext => ctx.switch_screen(AppScreen::Review),
             DemoMsg::Undo => match self.removed.pop() {
                 Some(Removed::PullRequests(batch)) => {
                     let reviewing = self.reviewed().map(|item| item.id.clone());
@@ -2826,6 +2839,22 @@ mod tests {
         assert_eq!(h.observe().content_scroll["services"].offset_px, 0.);
         h.assert_target_visible("obs:card:gateway");
         h.assert_invariants("independent service grid");
+    }
+
+    #[test]
+    fn rating_starts_from_any_screen_and_the_tab_counts_what_is_left() {
+        for screen in ["1", "2", "3"] {
+            let mut h = ShellTestHarness::new(DemoApp::default());
+            h.dispatch_key_tokens(&format!("space {screen} space r"));
+            assert_eq!(h.observe().mode_kind, "Capture", "from screen {screen}");
+        }
+        let mut h = ShellTestHarness::new(DemoApp::default());
+        let count = |h: &mut ShellTestHarness<DemoApp>| -> usize {
+            h.region_text("count:triage").parse().unwrap()
+        };
+        let before = count(&mut h);
+        h.dispatch_key_tokens("d d");
+        assert_eq!(count(&mut h), before - 1);
     }
 
     #[test]

@@ -185,6 +185,7 @@ impl Desk {
                 compact: short || w < 570.,
                 checkboxes: true,
                 open_on_double_click: true,
+                ..TableOptions::default()
             },
             |c| Msg::Inspect(*c),
         );

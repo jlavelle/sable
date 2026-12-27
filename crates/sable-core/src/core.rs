@@ -1180,6 +1180,18 @@ impl ShellCmd {
         )
     }
 
+    pub const fn changes_screen(self) -> bool {
+        matches!(
+            self,
+            Self::TabLast
+                | Self::View1
+                | Self::View2
+                | Self::View3
+                | Self::ViewNext
+                | Self::ViewPrev
+        )
+    }
+
     pub const fn is_ux_toggle(self) -> bool {
         matches!(self, Self::UxField | Self::UxNav | Self::UxHint)
     }
@@ -1359,11 +1371,17 @@ pub fn universal_leader_bindings() -> Vec<BindingSpec> {
         .collect()
 }
 
-pub fn which_key_for_leader(prefix: &[String]) -> Vec<WhichKeyEntry> {
-    let bindings = universal_leader_bindings();
-    let groups = universal_leader_groups();
-    let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
-    leader_entries(&bindings, &refs, &groups)
+/// The keys after Space that belong to Sable, with their labels. An app
+/// cannot bind them, whether or not the current screen offers them.
+pub fn reserved_leader_keys() -> Vec<(String, String)> {
+    let commands = ShellCmd::ALL
+        .iter()
+        .filter_map(|cmd| Some((cmd.leader()?.to_owned(), cmd.label().to_owned())));
+    let screens = (1..=9).map(|n| (n.to_string(), format!("Switch to Screen {n}")));
+    commands
+        .chain(screens)
+        .chain([("m".into(), "Commands of this screen".into())])
+        .collect()
 }
 
 /// How `/` matches the targets on screen. Text the user can read wins over

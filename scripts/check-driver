@@ -136,6 +136,11 @@ assert not check(state, {"local_commands": {"w": "Retry job", "s": None}})
 assert check(state, {"local_commands": None})
 assert "Retry job" in check(state, {"local_commands": {"w": "Save"}})[0]
 assert check(state, {"local_commands": {"w": None}})
+state["leader_menu"] = {"n": "New job"}
+assert not check(state, {"leader_menu": {"n": "New job", "x": None}})
+assert "New job" in check(state, {"leader_menu": {"n": "Save"}})[0]
+assert check(state, {"leader_menu": None})
+invalid({"expect": {"leader_menu": "n"}}, ".leader_menu", "labels by ID or null")
 assert project(state, {"name": "menu"}, args)["local_commands"] == state["local_commands"]
 state["active_hints"] = {"cancel": "hh"}
 state["app"]["dialog_canary_pct"] = "25%"

@@ -1,4 +1,4 @@
-//! What each `,` key is called and does and what each screen says, written
+//! What each `,` key and each app key after Space is called and does and what each screen says, written
 //! while the tests run. `scripts/check-keys` and `scripts/check-wording` read
 //! it. Off unless SABLE_KEY_LOG names a directory.
 use std::{
@@ -13,7 +13,7 @@ use std::{
 use sable_core::core::SharedAction;
 use serde_json::{Value, json};
 
-use crate::framework::{LocalKeymap, ModalApp, ShellEffect};
+use crate::framework::{LeaderKeymap, LocalKeymap, ModalApp, ShellEffect};
 
 struct Log {
     file: File,
@@ -57,6 +57,15 @@ pub(crate) fn bound<Msg: Clone>(screen: &str, keymap: impl FnOnce() -> LocalKeym
         let shared = binding.shared.map(|action| format!("{action:?}"));
         let entry = json!({"screen": screen, "key": binding.key, "label": binding.label,
             "action": shared});
+        write(log, &entry);
+    }
+}
+
+pub(crate) fn bound_everywhere<Msg>(keymap: impl FnOnce() -> LeaderKeymap<Msg>) {
+    let Some(log) = log() else { return };
+    for binding in keymap().entries() {
+        let entry = json!({"screen": "every screen", "key": format!("SPC {}", binding.keys),
+            "label": binding.label, "action": null});
         write(log, &entry);
     }
 }

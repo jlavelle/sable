@@ -146,4 +146,4 @@ Type in a field and click a button that sends its value, without leaving the fie
 
 Put the highlight of a picker on the second item, let a worker insert one above it and press Enter. The same item should be chosen. Then let the worker remove the highlighted item. Enter should choose nothing until you move. Replace a dialog the same way, changing the name in its title or the label of the focused button. Enter should not run the new decision.
 
-Open a dialog that scrolls in a tall window. If most of the window is empty while the text scrolls in a small box, raise `scroll_height_px`. Give another dialog more controls than fit and walk to the last one with `j` and with Tab. The focus ring should never leave the view.
+Open a dialog that scrolls in a tall window. If most of the window is empty while the text scrolls in a small box, use `fits_content` with a `fitted_scroll_area`, or raise `scroll_height_px`. Give another dialog more controls than fit and walk to the last one with `j` and with Tab. The focus ring should never leave the view.

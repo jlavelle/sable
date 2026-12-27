@@ -1,10 +1,7 @@
 //! Read and copy displayed text without adding ordinary focus stops.
 //! Vim owns the selection. The shell supplies geometry, jumps, and pointer input.
 use super::*;
-use gpui::{
-    Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas,
-    prelude::FluentBuilder as _,
-};
+use gpui::{Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas};
 use sable_core::core::Rect2D;
 
 #[path = "selection/document.rs"]

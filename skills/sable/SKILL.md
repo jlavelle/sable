@@ -5,9 +5,9 @@ description: Build or review Sable Rust GUIs. Use for ModalApp, UiFrame, keyboar
 
 # Sable
 
-Predict what Enter changes. Track focus, open item, draft and saved value separately. Use stable IDs. Reach GPUI only through `sable`.
+Track focus, open item, draft and saved value separately. Use stable IDs. Reach GPUI only through `sable`.
 
-- [Keys](references/keys.md) · [App and workers](references/api.md) · [Data states](references/data.md) · [Modes](references/modes.md) · [Commands and More](references/commands.md)
+- [Keys](references/keys.md) · [App and workers](references/api.md) · [Data states](references/data.md) · [Modes](references/modes.md) · [Commands](references/commands.md) · [App-wide keys](references/app-wide.md)
 - [Layout](references/layout.md) · [Color](references/appearance.md) · [Text and code](references/text.md)
 - [Rows](references/collections.md) · [List and detail](references/list-detail.md) · [Batch actions](references/batch.md) · [Live logs](references/live-log.md)
 - [Controls](references/controls.md) · [Vim inputs](references/editing.md) · [Drafts](references/settings.md)

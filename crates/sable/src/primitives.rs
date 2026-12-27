@@ -63,6 +63,7 @@ pub struct SableButton {
     label: SharedString,
     style: ButtonStyle,
     prefix: Option<SharedString>,
+    suffix: Option<AnyElement>,
     compact: bool,
     tab: bool,
     focused: bool,
@@ -88,6 +89,7 @@ impl SableButton {
             label: caption,
             style: ButtonStyle::Secondary,
             prefix: None,
+            suffix: None,
             compact: false,
             tab: false,
             focused: false,
@@ -108,6 +110,11 @@ impl SableButton {
 
     pub fn prefix(mut self, prefix: impl Into<SharedString>) -> Self {
         self.prefix = Some(prefix.into());
+        self
+    }
+
+    pub(crate) fn suffix(mut self, suffix: Option<impl IntoElement>) -> Self {
+        self.suffix = suffix.map(IntoElement::into_any_element);
         self
     }
 
@@ -186,6 +193,7 @@ impl RenderOnce for SableButton {
         } else {
             btn.child(self.label)
         };
+        btn = btn.children(self.suffix);
         if let Some(cb) = self.on_click {
             btn = btn.on_click(move |ev, win, cx| {
                 if ev.click_count() <= 1 {

@@ -38,6 +38,8 @@ mod skill_doctest {
 
     #[doc = include_str!("../../../skills/sable/references/api.md")]
     mod api {}
+    #[doc = include_str!("../../../skills/sable/references/app-wide.md")]
+    mod app_wide {}
     #[doc = include_str!("../../../skills/sable/references/appearance.md")]
     mod appearance {}
     #[doc = include_str!("../../../skills/sable/references/batch.md")]

@@ -24,7 +24,10 @@ use serde::Serialize;
 
 pub use sable_core::yank::{ControlId, ModalItem, SableTone, YankFormat, YankPayload};
 use sable_core::{
-    core::{EmbeddedVimSubmode, ModalMode, Rect2D, SearchMatch, SharedAction, sable_match},
+    core::{
+        EmbeddedVimSubmode, ModalMode, Rect2D, SearchMatch, SharedAction, reserved_leader_keys,
+        sable_match,
+    },
     shell::{PaneId, RowPart, ScrollAlign, SelectionSet, SortDir, SplitLayout, TableSort},
 };
 
@@ -249,6 +252,9 @@ pub struct TableOptions {
     /// Show a checkbox on every row. Focus starts there and Enter flips the
     /// mark, as `x` does anywhere on the row. `o` opens the row.
     pub checkboxes: bool,
+    /// Draw a list, without column titles or stripes. Keep the table's name in
+    /// the text above it. `:sort` still works.
+    pub list: bool,
 }
 
 /// Persistent marks partitioned by the current table projection. A proposed
@@ -278,15 +284,54 @@ impl TableSelection {
     }
 }
 
+fn group_heading(name: &str, count: usize, colors: &crate::theme::ThemeColors) -> gpui::Div {
+    let ink = gpui::HighlightStyle {
+        color: Some(colors.accent),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let text =
+        gpui::StyledText::new(format!("{name} {count}")).with_highlights([(0..name.len(), ink)]);
+    let line = div()
+        .w_full()
+        .truncate()
+        .text_size(px(12.))
+        .text_color(colors.fg_muted);
+    selection::styled(line, text, false)
+}
+
 /// Pure-MVU declarative table specification built strictly from `T: ModalItem` + `TableColumn<T, Msg>`.
 pub struct TableSpec<T: ModalItem, Msg> {
     pub id: &'static str,
     pub columns: Vec<TableColumn<T, Msg>>,
+    group: Option<fn(&T) -> String>,
+    counts: fn(&T) -> bool,
 }
 
 impl<T: ModalItem, Msg> TableSpec<T, Msg> {
     pub fn new(id: &'static str, columns: Vec<TableColumn<T, Msg>>) -> Self {
-        Self { id, columns }
+        Self {
+            id,
+            columns,
+            group: None,
+            counts: |_| true,
+        }
+    }
+
+    /// Put a heading with the name and the number of rows above each group.
+    /// Groups come in the order of their first rows and stay whole when the
+    /// table is sorted. A group without a row in view or without a name has no
+    /// heading.
+    pub fn grouped_by(mut self, name: fn(&T) -> String) -> Self {
+        self.group = Some(name);
+        self
+    }
+
+    /// Choose which rows the number in a group's heading counts, such as only
+    /// the parents in a list with unfolded children. All rows count by default.
+    pub fn counted_by(mut self, counts: fn(&T) -> bool) -> Self {
+        self.counts = counts;
+        self
     }
 
     pub fn yank_row(&self, item: &T) -> YankPayload {
@@ -334,6 +379,17 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
                 SortDir::Asc => cmp(&rows[a], &rows[b]),
                 SortDir::Desc => cmp(&rows[b], &rows[a]),
             });
+        }
+        if let Some(name) = self.group {
+            let mut order = HashMap::new();
+            let places: Vec<usize> = rows
+                .iter()
+                .map(|row| {
+                    let next = order.len();
+                    *order.entry(name(row)).or_insert(next)
+                })
+                .collect();
+            indices.sort_by_key(|&i| places[i]);
         }
         indices
     }
@@ -796,6 +852,21 @@ impl SableElement {
         Self(ThemedText(content.into()).into_any_element())
     }
 
+    /// The heading that a grouped table draws, for a group without rows. It
+    /// lines up with the headings and the text of a [TableOptions::list].
+    pub fn group_heading(name: impl Into<String>, count: usize) -> Self {
+        #[derive(IntoElement)]
+        struct Heading(String, usize);
+        impl RenderOnce for Heading {
+            fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+                group_heading(&self.0, self.1, &cx.theme().colors)
+                    .px(px(17.))
+                    .py(px(6.))
+            }
+        }
+        Self(Heading(name.into(), count).into_any_element())
+    }
+
     pub fn muted_text(content: impl Into<String>) -> Self {
         #[derive(IntoElement)]
         struct ThemedMutedText(String);
@@ -1162,6 +1233,8 @@ pub struct RegisteredControl<Msg> {
     pub(crate) marks: FieldMarks,
     /// Where the ring can stand inside a row, in reading order.
     pub(crate) parts: Rc<[RowPart]>,
+    /// The key and title of each column that the table can be sorted by.
+    pub(crate) sortable: Rc<[(&'static str, &'static str)]>,
     /// The paragraph that holds this link.
     pub(crate) paragraph: Option<Rc<str>>,
 }
@@ -1207,6 +1280,7 @@ impl<Msg> RegisteredControl<Msg> {
             submits: false,
             marks: FieldMarks::default(),
             parts: Rc::default(),
+            sortable: Rc::default(),
             paragraph: None,
         }
     }
@@ -1236,18 +1310,6 @@ impl<Msg> RegisteredControl<Msg> {
             }
             _ => self.table_id,
         }
-    }
-
-    // A sortable header carries the exact, undecorated title for copying.
-    // Share it with :sort so the current direction arrow is never part of
-    // the name. The stable column key still owns the order.
-    pub(crate) fn sort_heading(&self) -> Option<(&'static str, &str)> {
-        let key = self.table_col_key?;
-        let title = match self.yank.as_payload() {
-            Some(YankPayload::Inline(title)) => title,
-            _ => &self.label,
-        };
-        Some((key, title))
     }
 
     // Editors and literal copy commands preserve whitespace.
@@ -1338,6 +1400,12 @@ pub struct VimEditor<'a> {
     active: Option<(String, EmbeddedVimSubmode)>,
     required: bool,
     error: Option<String>,
+    placeholder: SharedString,
+}
+
+struct FieldLook {
+    rows: Option<usize>,
+    placeholder: SharedString,
 }
 
 impl VimEditor<'_> {
@@ -1364,6 +1432,20 @@ impl VimEditor<'_> {
         self
     }
 
+    /// Muted text shown while the field is empty and not being edited.
+    /// The label must still say what the field is for.
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = text.into().into();
+        self
+    }
+
+    fn look(&self, rows: Option<usize>) -> FieldLook {
+        FieldLook {
+            rows,
+            placeholder: self.placeholder.clone(),
+        }
+    }
+
     fn marks(&self) -> FieldMarks {
         FieldMarks {
             missing: self.required && self.value().trim().is_empty(),
@@ -1378,7 +1460,8 @@ impl VimEditor<'_> {
         label: impl Into<String>,
         on_commit: impl Fn(String) -> M + 'static,
     ) -> SableElement {
-        ui.vim_field_layout(&self.id, label, self.draft, None, self.marks(), on_commit)
+        let look = self.look(None);
+        ui.vim_field_layout(&self.id, label, self.draft, look, self.marks(), on_commit)
     }
 
     /// Mount a field where Enter in Insert adds a newline.
@@ -1400,8 +1483,32 @@ impl VimEditor<'_> {
         rows: usize,
         on_commit: impl Fn(String) -> M + 'static,
     ) -> SableElement {
-        let rows = Some(rows.max(2));
-        ui.vim_field_layout(&self.id, label, self.draft, rows, self.marks(), on_commit)
+        let look = self.look(Some(rows.max(2)));
+        ui.vim_field_layout(&self.id, label, self.draft, look, self.marks(), on_commit)
+    }
+}
+
+/// How a scroll area takes its height.
+#[derive(Clone, Copy)]
+enum ScrollFit {
+    Fill,
+    Content,
+}
+
+impl ScrollFit {
+    fn apply<E: Styled>(self, mut el: E) -> E {
+        match self {
+            Self::Fill => el.flex_1(),
+            Self::Content => {
+                let style = el.style();
+                style.size.height = Some(gpui::Length::Auto);
+                style.flex_basis = Some(gpui::Length::Auto);
+                style.flex_grow = Some(0.);
+                // Everything beside it keeps its height.
+                style.flex_shrink = Some(1000.);
+                el
+            }
+        }
     }
 }
 
@@ -1646,17 +1753,36 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         id: impl Into<String>,
         f: impl FnOnce(&mut Self) -> SableElement,
     ) -> SableElement {
+        self.scroll_area_as(id, ScrollFit::Fill, f)
+    }
+
+    /// A [Self::scroll_area] that is only as tall as its content, so what
+    /// follows it in a [SableElement::fill_stack] stands right below. It
+    /// scrolls once the content no longer fits in the stack.
+    pub fn fitted_scroll_area(
+        &mut self,
+        id: impl Into<String>,
+        f: impl FnOnce(&mut Self) -> SableElement,
+    ) -> SableElement {
+        self.scroll_area_as(id, ScrollFit::Content, f)
+    }
+
+    fn scroll_area_as(
+        &mut self,
+        id: impl Into<String>,
+        fit: ScrollFit,
+        f: impl FnOnce(&mut Self) -> SableElement,
+    ) -> SableElement {
         let id = id.into();
         let clip_id = content_clip_id(&id);
         let prev_clip = self.active_clip.replace(clip_id);
         let before_controls = self.controls.len();
         let child = f(self);
         self.active_clip = prev_clip;
-        if self.controls.len() > before_controls {
-            return self.scroll_content(id, child);
-        }
-        let target = self.scroll_target(&id);
-        self.render_scroll_content(id, vec![child.into_any()], target, None)
+        let target = (self.controls.len() == before_controls)
+            .then(|| self.scroll_target(&id))
+            .flatten();
+        self.render_scroll_content(id, vec![child.into_any()], target, None, fit)
     }
 
     fn scroll_target(&mut self, id: &str) -> Option<ControlId> {
@@ -1678,7 +1804,13 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
     /// Wrap already built content. Use [`Self::scroll_area`] to register child
     /// controls in this clip or give overflowing prose a keyboard stop.
     pub fn scroll_content(&mut self, id: impl Into<String>, child: SableElement) -> SableElement {
-        self.render_scroll_content(id.into(), vec![child.into_any()], None, None)
+        self.render_scroll_content(
+            id.into(),
+            vec![child.into_any()],
+            None,
+            None,
+            ScrollFit::Fill,
+        )
     }
 
     fn render_scroll_content(
@@ -1687,6 +1819,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         children: Vec<AnyElement>,
         target: Option<ControlId>,
         anchor: Option<live_log::Anchor>,
+        fit: ScrollFit,
     ) -> SableElement {
         if let Some(scrolls) = self.requested_content_scrolls.as_deref_mut()
             && !scrolls.contains(&id)
@@ -1706,9 +1839,8 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         };
         let clip_id = content_clip_id(&id);
         let sh = env.content_scrolls.entry(id.clone()).or_default().clone();
-        let scroller = div()
-            .id(SharedString::from(format!("sable-content-scroll-{id}")))
-            .flex_1()
+        let scroller = fit
+            .apply(div().id(SharedString::from(format!("sable-content-scroll-{id}"))))
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
@@ -1721,19 +1853,24 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         }
         let colors = env.app_cx.theme().colors.clone();
         let scroll = ContentScrollInfo::measure(&sh);
-        let mut row = selection::scope(
-            div(),
-            &env.bounds_book,
-            self.active_pane,
-            Some((&id, sh.clone())),
-        )
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .child(viewport.child(probe_scroll(&env.bounds_book, &clip_id, &sh, scroller)));
+        let mut row = fit
+            .apply(selection::scope(
+                div(),
+                &env.bounds_book,
+                self.active_pane,
+                Some((&id, sh.clone())),
+            ))
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .child(viewport.child(fit.apply(probe_scroll(
+                &env.bounds_book,
+                &clip_id,
+                &sh,
+                scroller,
+            ))));
         if scroll.overflows() {
             let focused = target
                 .as_ref()
@@ -1745,8 +1882,8 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             row = row.child(bar);
         }
         if let Some(target) = target {
-            row = probe_pane(&env.bounds_book, target.as_str(), row)
-                .flex_1()
+            row = fit
+                .apply(probe_pane(&env.bounds_book, target.as_str(), row))
                 .p(px(1.));
         }
         SableElement::from_any(row.into_any_element())
@@ -2740,6 +2877,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             active,
             required: false,
             error: None,
+            placeholder: SharedString::default(),
         }
     }
 
@@ -2785,8 +2923,11 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         multiline: bool,
         on_commit: impl Fn(String) -> Msg + 'static,
     ) -> SableElement {
-        let rows = multiline.then_some(4);
-        self.vim_field_layout(id, label, value, rows, FieldMarks::default(), on_commit)
+        let look = FieldLook {
+            rows: multiline.then_some(4),
+            placeholder: SharedString::default(),
+        };
+        self.vim_field_layout(id, label, value, look, FieldMarks::default(), on_commit)
     }
 
     fn vim_field_layout(
@@ -2794,7 +2935,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         id: impl Into<String>,
         label: impl Into<String>,
         value: &str,
-        rows: Option<usize>,
+        FieldLook { rows, placeholder }: FieldLook,
         marks: FieldMarks,
         on_commit: impl Fn(String) -> Msg + 'static,
     ) -> SableElement {
@@ -2827,6 +2968,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                         entity.clone(),
                     )
                     .visible_rows(rows)
+                    .placeholder(Some(placeholder))
                     .ui_focused(focused)
                     .show_entry_hint(env.mode.is_quiescent())
                     .in_dialog(self.active_pane == PaneId::Overlay)
@@ -2843,6 +2985,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                         id: SharedString::from(ctrl_id.as_str().to_owned()),
                         value: value.to_owned(),
                         rows,
+                        placeholder: Some(placeholder),
                         focused: env.focused_id == ctrl_id.as_str(),
                         entry_hint: env.mode.is_quiescent(),
                         in_dialog: self.active_pane == PaneId::Overlay,
@@ -3211,6 +3354,12 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             }),
         );
 
+        let sortable: Rc<[_]> = spec
+            .columns
+            .iter()
+            .filter(|column| column.sort_cmp.is_some())
+            .map(|column| (column.key, column.title))
+            .collect();
         struct HeaderCell {
             tid: Option<String>,
             label: String,
@@ -3219,7 +3368,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         }
         // Register sortable column headers (aligned 1-to-1 with data columns below!)
         let mut header_cells: Vec<HeaderCell> = Vec::with_capacity(spec.columns.len());
-        for col in &spec.columns {
+        for col in spec.columns.iter().filter(|_| !options.list) {
             let ind = sort_state
                 .as_ref()
                 .filter(|s| s.column == col.key)
@@ -3241,6 +3390,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 );
                 ctrl.table_id = Some(table_id);
                 ctrl.table_col_key = Some(col.key);
+                ctrl.sortable = sortable.clone();
                 let emitted = self.emit_control(ctrl).is_some();
                 header_cells.push(HeaderCell {
                     tid: emitted.then_some(col_tid),
@@ -3299,6 +3449,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             ctrl.scroll_clip = Some(clip_id.clone());
             ctrl.table_id = Some(table_id);
             ctrl.table_row_key = Some(key);
+            ctrl.sortable = sortable.clone();
             ctrl.table_cell_yanks = cell_yanks;
             ctrl.cell_edits = cell_edits;
             ctrl.opens_on_double_click = options.open_on_double_click;
@@ -3354,6 +3505,8 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             (10., 10., 20., 6.)
         };
         let gutter = if options.checkboxes { 22. } else { gutter };
+        // The inset of a list also holds the mark of a row.
+        let inset = if options.list { 10. } else { inset };
         let mut header_row = div()
             .w_full()
             .pl(px(inset + 3.))
@@ -3423,6 +3576,11 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
 
         // 2. Build data rows with full-row focus ring, distinct UiVisual band & pixel-aligned columns
         let mut row_elements = Vec::with_capacity(visible_rows.len());
+        let mut headings = Vec::with_capacity(visible_rows.len());
+        let groups: Vec<String> = spec
+            .group
+            .map(|name| visible_rows.iter().map(name).collect())
+            .unwrap_or_default();
         let editing_row = env
             .editing_cell
             .as_ref()
@@ -3487,7 +3645,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 (colors.accent.alpha(0.14), gpui::transparent_black())
             } else if is_focused {
                 (colors.surface, gpui::transparent_black())
-            } else if row_idx % 2 == 1 {
+            } else if row_idx % 2 == 1 && !options.list {
                 (colors.surface.alpha(0.35), gpui::transparent_black())
             } else {
                 (gpui::transparent_black(), gpui::transparent_black())
@@ -3574,6 +3732,18 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                         .p(px(1.))
                     })
                     .into_any_element()
+            } else if options.list {
+                // The mark stands in the inset, so the text starts at the
+                // edge and stays there when a row is marked.
+                row_div = row_div.relative();
+                gutter_cell
+                    .absolute()
+                    .left_0()
+                    .w(px(inset + 2.))
+                    .text_size(px(11.))
+                    .text_center()
+                    .child(mark)
+                    .into_any_element()
             } else {
                 gutter_cell.child(mark).into_any_element()
             };
@@ -3659,17 +3829,56 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 row_div,
             )
             .w_full();
-            row_elements.push(probed_row.flex_shrink_0().into_any_element());
+            let heading = groups
+                .get(row_idx)
+                .filter(|name| !name.is_empty())
+                .filter(|name| row_idx == 0 || groups[row_idx - 1] != **name)
+                .map(|name| {
+                    let count = groups
+                        .iter()
+                        .zip(&visible_rows)
+                        .filter(|(other, row)| *other == name && (spec.counts)(row))
+                        .count();
+                    group_heading(name, count, &colors)
+                        .px(px(inset + 7.))
+                        .pt(px(if row_idx == 0 { vertical } else { 14. }))
+                        .pb(px(vertical))
+                });
+            headings.push(heading);
+            row_elements.push(probed_row.into_any_element());
         }
 
-        let hold = self.logs.as_deref_mut().and_then(|logs| {
-            let keys = visible_rows.iter().map(|r| r.item_key().to_string());
-            logs.entry(clip_id.clone()).or_default().hold_table(
-                keys.collect(),
-                &mut row_elements,
-                &scroll_handle,
-            )
-        });
+        let (hold, heights) = match self.logs.as_deref_mut() {
+            Some(logs) => {
+                let keys = visible_rows.iter().map(|r| r.item_key().to_string());
+                let state = logs.entry(clip_id.clone()).or_default();
+                let hold = state.hold_table(keys.collect(), &mut row_elements, &scroll_handle);
+                (hold, state.headings.clone())
+            }
+            None => Default::default(),
+        };
+        // A heading shares the child of its first row. The scroll handle
+        // finds a row by its number among the children.
+        let row_elements = headings
+            .into_iter()
+            .zip(row_elements)
+            .zip(&visible_keys)
+            .map(|((heading, row), key)| {
+                let child = div().w_full().flex_shrink_0();
+                let Some(heading) = heading else {
+                    return child.child(row);
+                };
+                let (heights, key) = (heights.clone(), key.clone());
+                child
+                    .on_children_prepainted(move |parts, _, _| {
+                        if let [heading, row] = parts[..] {
+                            let height = row.top() - heading.top();
+                            heights.borrow_mut().insert(key.clone(), height);
+                        }
+                    })
+                    .child(heading)
+                    .child(row)
+            });
 
         // 3. Scroll viewport + proportional vertical scrollbar thumb
         // Direct children let GPUI reveal the focused key during layout,
@@ -3798,7 +4007,11 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             .h(px(26.))
             .flex_shrink_0()
             .rounded_b(px(5.))
-            .bg(colors.bg_sunken)
+            .bg(if options.list {
+                gpui::transparent_black()
+            } else {
+                colors.bg_sunken
+            })
             .flex()
             .items_center()
             .justify_between()
@@ -3818,7 +4031,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             .w_full()
             .flex()
             .flex_col()
-            .child(header_row)
+            .children((!options.list).then_some(header_row))
             .child(viewport_row)
             .on_children_prepainted(move |_, window, cx| {
                 // The footer was built from the previous frame. Sorting and
@@ -4150,6 +4363,7 @@ pub struct CustomModalSpec<Msg: Clone + 'static> {
     pub subtitle: Option<String>,
     pub width_px: f32,
     pub scroll_height_px: f32,
+    pub(crate) fits_content: bool,
     pub on_dismiss: Msg,
     pub render_body: ModalBodyBuilder<Msg>,
 }
@@ -4190,6 +4404,7 @@ impl<Msg: Clone + 'static> CustomModalSpec<Msg> {
             subtitle: None,
             width_px: 560.0,
             scroll_height_px: 264.0,
+            fits_content: false,
             on_dismiss,
             render_body: Rc::new(render_body),
         }
@@ -4202,6 +4417,15 @@ impl<Msg: Clone + 'static> CustomModalSpec<Msg> {
 
     pub fn width_px(mut self, width_px: f32) -> Self {
         self.width_px = width_px.clamp(360.0, 960.0);
+        self
+    }
+
+    /// Make the body as tall as its content, up to a dialog of 85% of the
+    /// window. Put what can grow in a [UiFrame::fitted_scroll_area] inside a
+    /// [SableElement::fill_stack]. It scrolls from there on, and what follows
+    /// it stays in view. Replaces [Self::scroll_height_px].
+    pub fn fits_content(mut self) -> Self {
+        self.fits_content = true;
         self
     }
 
@@ -4236,6 +4460,18 @@ pub enum OverlaySpec<Msg: Clone + 'static> {
 pub enum KeymapError {
     ReservedUniversalKey(char),
     DuplicateLocalKey(char),
+    /// `keys` equals, starts or continues one of Sable's own.
+    ReservedLeaderKeys {
+        keys: String,
+        sable: String,
+        label: String,
+    },
+    DuplicateLeaderKeys {
+        keys: String,
+        bound: String,
+        label: String,
+    },
+    UntypableLeaderKeys(String),
 }
 
 // `unwrap` prints this form, so it has to say what to change.
@@ -4265,13 +4501,25 @@ impl Display for KeymapError {
                 f,
                 "[KEYMAP-DUP] localleader key `, {ch}` is already bound on this screen — pick a distinct key"
             ),
+            Self::ReservedLeaderKeys { keys, sable, label } => write!(
+                f,
+                "[KEYMAP-RESERVED] `SPC {keys}` clashes with Sable's `SPC {sable}` ({label}) — pick other keys"
+            ),
+            Self::DuplicateLeaderKeys { keys, bound, label } => write!(
+                f,
+                "[KEYMAP-DUP] `SPC {keys}` clashes with your `SPC {bound}` ({label}) — pick other keys"
+            ),
+            Self::UntypableLeaderKeys(keys) => write!(
+                f,
+                "[KEYMAP-KEYS] {keys:?} is not a key sequence — write single keys with spaces between them, such as \"w o\""
+            ),
         }
     }
 }
 
 /// Keys reserved inside the `,` localleader prefix:
-/// `?` opens localleader help, `q` cancels prefix, `' '`/`:`/`/` pivot to universal leader/ex/search.
-const RESERVED_LOCALLEADER_KEYS: &[char] = &[' ', ':', '/', '?', 'q'];
+/// `?` opens localleader help, `' '`/`:`/`/` pivot to universal leader/ex/search.
+const RESERVED_LOCALLEADER_KEYS: &[char] = &[' ', ':', '/', '?'];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalBinding<Msg> {
@@ -4297,6 +4545,9 @@ impl<Msg: Clone> LocalKeymap<Msg> {
     /// Name the command as it applies now. A computed label such as
     /// `format!("Save {city}")` follows the action into local help and the
     /// command palette. Capture the same record key in `msg`.
+    ///
+    /// Space, `:`, `/`, `?`, `w` and `n` are taken. `q` closes the menu on a
+    /// screen that binds nothing to it.
     pub fn bind(
         &mut self,
         key: char,
@@ -4361,6 +4612,100 @@ impl<Msg: Clone> LocalKeymap<Msg> {
     pub(crate) fn into_entries(self) -> Vec<LocalBinding<Msg>> {
         self.bindings
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaderBinding<Msg> {
+    /// The keys after Space, such as `n` or `w o`.
+    pub keys: String,
+    pub label: String,
+    pub msg: Msg,
+}
+
+/// The app's own keys after Space, from [ModalApp::leader_keymap].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaderKeymap<Msg> {
+    bindings: Vec<LeaderBinding<Msg>>,
+    frees_digits: bool,
+}
+
+impl<Msg> Default for LeaderKeymap<Msg> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Msg: Clone + 'static> LeaderKeymap<Msg> {
+    /// Like [Self::new], and `1` to `9` are free as well while the app's
+    /// screen has no tab. See [ModalApp::has_tab].
+    pub fn for_app<A: ModalApp<Msg = Msg>>(app: &A) -> Self {
+        Self {
+            frees_digits: !app.has_tab() && app.screens().len() == 1,
+            ..Self::new()
+        }
+    }
+}
+
+impl<Msg> LeaderKeymap<Msg> {
+    pub fn new() -> Self {
+        Self {
+            bindings: Vec::new(),
+            frees_digits: false,
+        }
+    }
+
+    /// Bind a sequence of keys, written with spaces between them. `w o` joins
+    /// the window group. Refuses keys that would hide one of Sable's own or
+    /// another of yours, and keys that they would hide.
+    pub fn bind(
+        &mut self,
+        keys: &str,
+        label: impl Into<String>,
+        msg: Msg,
+    ) -> Result<&mut Self, KeymapError> {
+        let typable = |key: &str| matches!(key, "tab" | "space") || key.chars().nth(1).is_none();
+        if keys.trim().is_empty() || !keys.split_whitespace().all(typable) {
+            return Err(KeymapError::UntypableLeaderKeys(keys.to_owned()));
+        }
+        let keys = keys.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some((sable, label)) = reserved_leader_keys()
+            .into_iter()
+            .filter(|(sable, _)| !self.frees_digits || sable.parse::<u8>().is_err())
+            .find(|(sable, _)| leader_keys_clash(&keys, sable))
+        {
+            return Err(KeymapError::ReservedLeaderKeys { keys, sable, label });
+        }
+        if let Some(other) = self
+            .bindings
+            .iter()
+            .find(|b| leader_keys_clash(&keys, &b.keys))
+        {
+            return Err(KeymapError::DuplicateLeaderKeys {
+                keys,
+                bound: other.keys.clone(),
+                label: other.label.clone(),
+            });
+        }
+        self.bindings.push(LeaderBinding {
+            keys,
+            label: label.into(),
+            msg,
+        });
+        Ok(self)
+    }
+
+    pub fn entries(&self) -> &[LeaderBinding<Msg>] {
+        &self.bindings
+    }
+
+    pub(crate) fn into_entries(self) -> Vec<LeaderBinding<Msg>> {
+        self.bindings
+    }
+}
+
+/// Equal, or one is the start of the other.
+fn leader_keys_clash(a: &str, b: &str) -> bool {
+    a.split(' ').zip(b.split(' ')).all(|(a, b)| a == b)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -4531,6 +4876,7 @@ pub enum ShellEffect<S, Msg: Clone + 'static> {
     AlignRegion(String, ScrollAlign),
     Yank(YankPayload),
     OpenUrl(String),
+    ActivateWindow,
     ReadClipboardImage(fn(Option<ClipboardImage>) -> Msg),
     Status(String),
 }
@@ -4655,8 +5001,8 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     }
 
     /// When an item vanishes, retire commands whose key or label no longer
-    /// matches [ModalApp::local_keymap] in an open comma guide or command
-    /// palette. A pending key reports the reason. It never runs a replacement.
+    /// matches [ModalApp::local_keymap] or [ModalApp::leader_keymap] in an
+    /// open key menu or command palette. A pending key reports the reason. It never runs a replacement.
     /// Still validate the record and revision in [ModalApp::update].
     pub fn expire_local_commands(&mut self, reason: impl Into<String>) {
         self.effects
@@ -4685,7 +5031,8 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
             .push(ShellEffect::FocusInColumn(pane, column.into(), id.into()));
     }
 
-    /// Reveal the start of a mounted content area after replacing its contents.
+    /// Reveal the start of a mounted content area or table after replacing its
+    /// contents, such as a list that the app narrows while a filter is typed.
     pub fn scroll_to_top(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::ScrollToTop(id.into()));
     }
@@ -4779,6 +5126,15 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     /// Opens an external URL using the platform's native handler.
     pub fn open_url(&mut self, url: impl Into<String>) {
         self.effects.push(ShellEffect::OpenUrl(url.into()));
+    }
+
+    /// Asks the desktop to bring the app's own window to the front, for example
+    /// because another process asked for it. The desktop decides. On Wayland
+    /// it can mark the window as urgent instead, most likely when nobody
+    /// pressed a key or a button in this app just before.
+    /// [Self::is_window_active] tells later whether the window has the focus.
+    pub fn activate_window(&mut self) {
+        self.effects.push(ShellEffect::ActivateWindow);
     }
 
     /// Reads an image entry from the system clipboard and dispatches `on_result`.
@@ -4893,8 +5249,40 @@ pub trait ModalApp: Sized + 'static {
 
     fn screens(&self) -> Vec<ScreenSpec<Self::Screen>>;
     fn local_keymap(&self, screen: Self::Screen) -> LocalKeymap<Self::Msg>;
+    /// Commands that work on every screen, on keys after Space. They show in
+    /// the Space menu, the command palette and `?`. While a dialog is open,
+    /// they wait with the page.
+    fn leader_keymap(&self) -> LeaderKeymap<Self::Msg> {
+        LeaderKeymap::new()
+    }
     fn ex_commands(&self) -> Vec<ExCommandSpec<Self::Msg>> {
         Vec::new()
+    }
+
+    /// Return false when the only screen is all there is to the window, as in a
+    /// window opened for one document. The top bar then shows no tab and no
+    /// [Self::screen_count], Sable offers no commands that change the screen,
+    /// and [LeaderKeymap::for_app] lets the app bind `1` to `9`. With more than
+    /// one screen this has no effect.
+    fn has_tab(&self) -> bool {
+        true
+    }
+
+    /// A count beside the screen's title in its tab, such as open requests.
+    fn screen_count(&self, _screen: Self::Screen) -> Option<usize> {
+        None
+    }
+
+    /// A short text at the right of the top bar, on every screen. It is cut
+    /// where the bar runs out of room.
+    fn toolbar_text(&self) -> Option<String> {
+        None
+    }
+
+    /// The title that the desktop shows for the window. Without one it is the
+    /// app ID.
+    fn window_title(&self) -> Option<String> {
+        None
     }
 
     fn subscriptions(&self) -> Vec<Subscription<Self::Msg>> {
@@ -4946,9 +5334,32 @@ pub trait ModalApp: Sized + 'static {
     /// `dd` offers matching marks in view order, or the focused row if nothing
     /// is marked. Returning a message consumes just those marks. Hidden marks
     /// stay selected. With a proposed visual range, `d` offers that range.
-    /// To confirm first and keep the marks on Cancel, bind a command that
-    /// reads [ShellCtx::selected_keys] and unmark after the deletion.
+    /// To confirm first, see [Self::keeps_marks_on_delete].
     fn on_delete_selected(&self, _table_id: &'static str, _keys: &[String]) -> Option<Self::Msg> {
+        None
+    }
+
+    /// Return true when `dd` asks for confirmation. The marks then stay until
+    /// the app calls [ShellCtx::unmark] or [ShellCtx::clear_selection], so
+    /// Cancel leaves them as they were.
+    fn keeps_marks_on_delete(&self, _table_id: &'static str) -> bool {
+        false
+    }
+
+    /// What `o` does on a row when that differs from Enter, with a short name
+    /// for the bottom bar. Without it, `o` does what Enter does.
+    fn on_open_row(
+        &self,
+        _table_id: &'static str,
+        _key: &str,
+    ) -> Option<(&'static str, Self::Msg)> {
+        None
+    }
+
+    /// What Esc does on a page that was opened from another one. It is sent
+    /// once Esc has nothing left to close or clear. Return None on the page
+    /// that the others lead back to.
+    fn on_back(&self, _screen: Self::Screen) -> Option<Self::Msg> {
         None
     }
 
@@ -5060,6 +5471,8 @@ pub struct ShellObservation {
     /// The advertised app commands while `,` or `SPC m` is open. A worker
     /// can change what the next guide will offer. This is the current one.
     pub local_commands: Option<BTreeMap<char, String>>,
+    /// The next keys and their labels while the Space menu is open.
+    pub leader_menu: Option<BTreeMap<String, String>>,
     pub active_hints: HashMap<String, String>,
     pub active_hints_count: usize,
     pub visible_targets: Vec<String>,
@@ -5143,14 +5556,14 @@ pub mod prelude {
             CaptureObservation, CaptureSpec, ClipboardImage, Closed, CodeBlockOptions,
             ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerField,
             DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FigureStyle, FrameError,
-            InlineCellEdit, KeymapError, LiveLog, LocalBinding, LocalKeymap, ModalApp, ModalItem,
-            OverlayId, OverlaySpec, ParagraphSpan, PickerEntry, PickerSpec, RegionObservation,
-            SableElement, SableTone, ScreenSpec, ShellCtx, ShellEffect, ShellObservation,
-            SourceOptions, SourceSyntax, SourceView, SpanStyle, Subscription, SurfaceRole,
-            TableColumn, TableOptions, TableRowState, TableScrollInfo, TableSelection, TableSpec,
-            TextFit, TextRole, TextSpan, TextState, TypeAlign, TypeStyle, TypeWeight, UiFrame,
-            VimEditor, YankFormat, YankPayload, YankSpec, code_gutter_digits, code_gutter_width_px,
-            format_bounded_digest, is_line_marked,
+            InlineCellEdit, KeymapError, LeaderBinding, LeaderKeymap, LiveLog, LocalBinding,
+            LocalKeymap, ModalApp, ModalItem, OverlayId, OverlaySpec, ParagraphSpan, PickerEntry,
+            PickerSpec, RegionObservation, SableElement, SableTone, ScreenSpec, ShellCtx,
+            ShellEffect, ShellObservation, SourceOptions, SourceSyntax, SourceView, SpanStyle,
+            Subscription, SurfaceRole, TableColumn, TableOptions, TableRowState, TableScrollInfo,
+            TableSelection, TableSpec, TextFit, TextRole, TextSpan, TextState, TypeAlign,
+            TypeStyle, TypeWeight, UiFrame, VimEditor, YankFormat, YankPayload, YankSpec,
+            code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
         },
         shell::{PaneId, ScrollAlign, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
         theme::{Appearance, COLOR_TOKENS, ColorTokens, Rgba8, Theme},

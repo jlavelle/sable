@@ -85,6 +85,8 @@ pub struct TypeStyle {
     pub figures: FigureStyle,
     pub scale: f32,
     pub leading: f32,
+    /// Replaces the color of the role, such as Neutral for a quiet detail.
+    pub tone: Option<sable_core::yank::SableTone>,
 }
 
 impl TypeStyle {
@@ -102,6 +104,7 @@ impl TypeStyle {
             figures: FigureStyle::Default,
             scale: 1.,
             leading: 1.,
+            tone: None,
         }
     }
 
@@ -138,9 +141,10 @@ impl TypeStyle {
             TextState::Error => c.danger,
             TextState::Disabled => c.fg_muted,
             TextState::Selected => c.fg_strong,
-            _ => match self.role {
-                TextRole::Title | TextRole::Heading => c.fg_strong,
-                TextRole::Caption => c.fg_alt,
+            _ => match (self.tone, self.role) {
+                (Some(tone), _) => c.tone(tone),
+                (None, TextRole::Title | TextRole::Heading) => c.fg_strong,
+                (None, TextRole::Caption) => c.fg_alt,
                 _ => c.fg,
             },
         }
@@ -283,6 +287,22 @@ pub struct Link<Msg> {
     pub key: String,
     pub text: String,
     pub message: Msg,
+    styles: Vec<(SpanStyle, usize)>,
+}
+
+impl<Msg> Link<Msg> {
+    fn inks(&self, focused: bool) -> Vec<(Ink, String)> {
+        let mut rest = self.text.as_str();
+        // An app can change the text after the styles were measured on it.
+        let plain = (SpanStyle::Plain, usize::MAX);
+        let part = |&(style, len): &(SpanStyle, usize)| {
+            let (part, after) = rest.split_at(rest.floor_char_boundary(len));
+            rest = after;
+            (Ink::Link { style, focused }, part.to_owned())
+        };
+        let parts = self.styles.iter().chain([&plain]).map(part);
+        parts.filter(|(_, part)| !part.is_empty()).collect()
+    }
 }
 
 /// A piece of a paragraph that has links in it.
@@ -295,10 +315,17 @@ pub enum ParagraphSpan<Msg> {
 impl<Msg> ParagraphSpan<Msg> {
     /// The key has to be unique in its paragraph.
     pub fn link(key: impl Into<String>, text: impl Into<String>, message: Msg) -> Self {
+        Self::link_spans(key, vec![TextSpan::new(SpanStyle::Plain, text)], message)
+    }
+
+    /// One link whose words differ in style, such as a search match inside
+    /// it. It stays underlined and in one piece for focus, clicks and copies.
+    pub fn link_spans(key: impl Into<String>, spans: Vec<TextSpan>, message: Msg) -> Self {
         Self::Link(Link {
             key: key.into(),
-            text: text.into(),
+            text: spans.iter().map(|span| span.text.as_str()).collect(),
             message,
+            styles: (spans.iter().map(|span| (span.style, span.text.len()))).collect(),
         })
     }
 
@@ -319,7 +346,7 @@ impl<Msg> From<TextSpan> for ParagraphSpan<Msg> {
 #[derive(Clone, Copy, PartialEq)]
 enum Ink {
     Text(SpanStyle),
-    Link { focused: bool },
+    Link { style: SpanStyle, focused: bool },
 }
 
 #[derive(IntoElement)]
@@ -346,13 +373,7 @@ impl Paragraph {
                 color: None,
                 wavy: false,
             });
-            let style = match *ink {
-                Ink::Text(style) => style,
-                Ink::Link { focused } => {
-                    run.color = if focused { c.fg_strong } else { c.link };
-                    SpanStyle::Underline
-                }
-            };
+            let (Ink::Text(style) | Ink::Link { style, .. }) = *ink;
             match style {
                 SpanStyle::Plain => {}
                 SpanStyle::Emphasis => run.font.style = gpui::FontStyle::Italic,
@@ -376,6 +397,12 @@ impl Paragraph {
                     })
                 }
                 SpanStyle::Underline => run.underline = underline,
+            }
+            if let Ink::Link { focused, .. } = *ink {
+                run.underline = underline;
+                if style != SpanStyle::Mark {
+                    run.color = if focused { c.fg_strong } else { c.link };
+                }
             }
             runs.push(run);
         }
@@ -463,8 +490,8 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
             let text = span.text().to_owned();
             let bytes = at..at + text.len();
             at = bytes.end;
-            let ink = match span {
-                ParagraphSpan::Text(span) => Ink::Text(span.style),
+            match span {
+                ParagraphSpan::Text(span) => inks.push((Ink::Text(span.style), text)),
                 ParagraphSpan::Link(link) => {
                     let id = format!("{paragraph}:{}", link.key);
                     let mut ctrl = self.blank_control(
@@ -480,6 +507,7 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
                         return SableElement::text(format!("[FRAME-ERR: {id}]"));
                     }
                     let focused = self.env.as_ref().is_some_and(|env| env.focused_id == id);
+                    inks.extend(link.inks(focused));
                     links.push(PlacedLink {
                         hit: self.is_hit(&link.text),
                         id,
@@ -487,10 +515,8 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
                         focused,
                         message: link.message,
                     });
-                    Ink::Link { focused }
                 }
-            };
-            inks.push((ink, text));
+            }
         }
         let text = Paragraph(style, inks);
         let Some(env) = &self.env else {
@@ -880,6 +906,46 @@ mod tests {
     }
 
     #[test]
+    fn a_match_in_a_link_is_marked_and_the_link_stays_underlined() {
+        let app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            crate::theme::init(cx);
+            let words = [(SpanStyle::Plain, "the "), (SpanStyle::Mark, "reason")];
+            let spans = words.map(|(style, text)| TextSpan::new(style, text));
+            let ParagraphSpan::Link(link) = ParagraphSpan::link_spans("why", spans.into(), ())
+            else {
+                unreachable!()
+            };
+            for focused in [false, true] {
+                let paragraph = Paragraph(TypeStyle::new(TextRole::Body), link.inks(focused));
+                let (text, runs) = paragraph.runs(cx);
+                assert_eq!(text, "the reason");
+                assert_eq!(runs.iter().map(|run| run.len).collect::<Vec<_>>(), [4, 6]);
+                assert!(runs.iter().all(|run| run.underline.is_some()));
+                let mark = cx.theme().colors.mark;
+                assert_eq!(runs[0].background_color, None);
+                assert_eq!(runs[1].background_color, Some(mark));
+            }
+        });
+    }
+
+    #[test]
+    fn a_link_shows_a_text_that_was_changed_afterwards() {
+        let spans = || {
+            let marked = TextSpan::new(SpanStyle::Mark, "café");
+            vec![TextSpan::new(SpanStyle::Plain, "the "), marked]
+        };
+        for text in ["", "th", "the caf\u{e9}", "日本", "the café is open"] {
+            let ParagraphSpan::Link(mut link) = ParagraphSpan::link_spans("a", spans(), ()) else {
+                unreachable!()
+            };
+            link.text = text.to_owned();
+            let shown: String = link.inks(false).into_iter().map(|(_, part)| part).collect();
+            assert_eq!(shown, text);
+        }
+    }
+
+    #[test]
     fn specimen_contrast_includes_the_focus_fill() {
         let app = gpui::TestAppContext::single();
         app.update(|cx| {
@@ -925,11 +991,23 @@ mod tests {
                     check(TypeStyle { state, ..style }.color(cx), bg);
                 }
                 check(TypeStyle::new(TextRole::Caption).color(cx), c.surface);
+                let quiet = TypeStyle {
+                    tone: Some(sable_core::yank::SableTone::Neutral),
+                    ..TypeStyle::new(TextRole::Title)
+                };
+                assert_eq!(quiet.color(cx), c.fg_muted);
                 for focused in [false, true] {
                     let paragraph = Paragraph(
                         style,
                         [
-                            Ink::Link { focused },
+                            Ink::Link {
+                                style: SpanStyle::Plain,
+                                focused,
+                            },
+                            Ink::Link {
+                                style: SpanStyle::Code,
+                                focused,
+                            },
                             Ink::Text(SpanStyle::Mark),
                             Ink::Text(SpanStyle::Code),
                             Ink::Text(SpanStyle::Plain),
