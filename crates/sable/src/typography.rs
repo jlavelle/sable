@@ -618,7 +618,6 @@ impl<Msg: Clone + 'static> RenderOnce for LinkText<Msg> {
         container
             .relative()
             .w_full()
-            .p(px(4.))
             .id(SharedString::from(format!("paragraph:{}", self.id)))
             .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                 down.read(cx).set(Some(down_at(ev.position)));

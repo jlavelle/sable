@@ -118,6 +118,24 @@ impl<A: ModalApp> ShellTestHarness<A> {
         self.cx.run_until_parked();
     }
 
+    /// Press keys faster than the window draws. Each of them acts on what the
+    /// last frame showed.
+    pub fn dispatch_keys_in_one_frame(&mut self, seq: &str) {
+        let strokes =
+            parse_key_sequence(seq).unwrap_or_else(|e| panic!("invalid key sequence `{seq}`: {e}"));
+        self.view.clone().update_in(&mut self.cx, |shell, win, cx| {
+            for keystroke in strokes {
+                let event = gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                shell.on_key_down(&event, win, cx);
+            }
+        });
+        self.run_frame();
+    }
+
     /// Deliver one native key-repeat event, as distinct from a second keypress.
     pub fn repeat_key(&mut self, token: &str) {
         let mut strokes = parse_key_sequence(token).expect("valid key token");

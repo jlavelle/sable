@@ -13,7 +13,7 @@
   },
   {
     "name": "dismiss-over-text",
-    "double_click_at": [168,285],
+    "double_click_at": [50,325],
     "expect": {"mode":"TextSelection"}
   },
   {
@@ -26,7 +26,7 @@
   },
   {
     "name": "select-word",
-    "double_click_at": [168,285],
+    "double_click_at": [164,281],
     "expect": {"mode":"TextSelection"}
   },
   {

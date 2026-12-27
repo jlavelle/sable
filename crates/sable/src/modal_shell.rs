@@ -953,6 +953,15 @@ impl<A: ModalApp> ModalShell<A> {
 
     fn undo(&mut self, cx: &mut Context<Self>) {
         let scope = self.change_scope();
+        let is_urgent = self.overlays.is_empty() && self.app.undoes_first();
+        if let Some(msg) = self.app.on_undo().filter(|_| is_urgent) {
+            let change = Change::App;
+            let entry = self.history.take_app_undo(scope);
+            self.replay_app_msg(msg, cx);
+            self.history
+                .undone(entry.unwrap_or(Entry { scope, change }));
+            return;
+        }
         while let Some(entry) = self.history.take_undo(scope) {
             let applied = match &entry.change {
                 Change::Marks {
@@ -4159,7 +4168,11 @@ impl<A: ModalApp> ModalShell<A> {
         };
         let scroll = ContentScrollInfo::measure(handle);
         let clamped_off_px = target_offset_px.clamp(0.0, scroll.max_offset_px);
-        if target_offset_px == f32::MAX && scroll.overflows() {
+        let to_end = target_offset_px == f32::MAX && scroll.overflows();
+        if to_end || target_offset_px == 0. {
+            self.zoom_hold.forget(scroll_id);
+        }
+        if to_end {
             self.explicit_end = Some(scroll_id.to_owned());
         } else if self.explicit_end.as_deref() == Some(scroll_id) {
             self.explicit_end = None;

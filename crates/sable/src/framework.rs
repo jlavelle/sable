@@ -4971,6 +4971,13 @@ pub trait ModalApp: Sized + 'static {
         None
     }
 
+    /// Whether `u` takes back the app's newest change before the marks set
+    /// after it. Return true while that change waits to be sent and a line on
+    /// screen says that `u` takes it back.
+    fn undoes_first(&self) -> bool {
+        false
+    }
+
     /// The message that makes the last undone change again, for `Ctrl+r`.
     fn on_redo(&self) -> Option<Self::Msg> {
         None

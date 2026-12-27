@@ -22,6 +22,7 @@ impl ModalItem for Row {
 struct List {
     gone: Vec<usize>,
     restored: Vec<usize>,
+    is_sending: bool,
 }
 
 #[derive(Clone)]
@@ -32,6 +33,7 @@ enum Msg {
     Open,
     Close,
     Unmark,
+    Send(bool),
     Nothing,
 }
 
@@ -67,6 +69,9 @@ impl ModalApp for List {
     fn on_undo(&self) -> Option<Msg> {
         (!self.gone.is_empty()).then_some(Msg::Undo)
     }
+    fn undoes_first(&self) -> bool {
+        self.is_sending
+    }
     fn on_redo(&self) -> Option<Msg> {
         (!self.restored.is_empty()).then_some(Msg::Redo)
     }
@@ -86,6 +91,7 @@ impl ModalApp for List {
             ),
             Msg::Close => ctx.close_overlay(OverlayId::new("more")),
             Msg::Unmark => ctx.unmark("rows", 1),
+            Msg::Send(is_sending) => self.is_sending = is_sending,
             Msg::Nothing => {}
         }
     }
@@ -124,6 +130,22 @@ fn undo_takes_back_marks_and_app_changes_newest_first() {
     assert_eq!((gone(&mut h), marks(&mut h, "rows")), (vec![1], 0));
     h.dispatch_key_tokens("ctrl-r ctrl-r");
     assert_eq!((gone(&mut h), marks(&mut h, "rows")), (vec![1, 2], 1));
+}
+
+#[test]
+fn undo_takes_back_a_change_that_waits_before_newer_marks() {
+    let mut h = list();
+    h.dispatch_key_tokens("d d d d j x j x");
+    h.dispatch_app_msg(Msg::Send(true));
+    h.dispatch_key_tokens("u");
+    assert_eq!((gone(&mut h), marks(&mut h, "rows")), (vec![1], 2));
+    h.dispatch_app_msg(Msg::Send(false));
+    h.dispatch_key_tokens("u u");
+    assert_eq!((gone(&mut h), marks(&mut h, "rows")), (vec![1], 0));
+    h.dispatch_key_tokens("u");
+    assert!(gone(&mut h).is_empty());
+    h.dispatch_key_tokens("u");
+    assert_eq!(h.observe().status_msg, "Nothing to undo");
 }
 
 #[test]

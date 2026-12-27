@@ -84,6 +84,13 @@ impl History {
         Self::take(&mut self.undo, scope)
     }
 
+    /// The newest change of the app, also when marks or values came after it.
+    pub fn take_app_undo(&mut self, scope: ChangeScope) -> Option<Entry> {
+        let is_app = |entry: &Entry| entry.change == Change::App && entry.reachable_from(scope);
+        let at = self.undo.iter().rposition(is_app)?;
+        Some(self.undo.remove(at))
+    }
+
     pub fn take_redo(&mut self, scope: ChangeScope) -> Option<Entry> {
         Self::take(&mut self.redo, scope)
     }

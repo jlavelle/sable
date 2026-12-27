@@ -70,6 +70,14 @@ fn follow(h: &mut ShellTestHarness<Notice>, steps: &[(&str, &str)]) {
 }
 
 #[test]
+fn a_paragraph_with_links_begins_where_its_neighbors_do() {
+    let mut h = notice();
+    let wrapped = h.target_bounds("notice:bus");
+    let button = h.target_bounds("above");
+    assert!((wrapped.x - button.x).abs() <= 1., "{wrapped:?} {button:?}");
+}
+
+#[test]
 fn each_link_takes_focus_and_is_followed_by_itself() {
     let mut h = notice();
     let first = h.observe().focused_bounds.unwrap();

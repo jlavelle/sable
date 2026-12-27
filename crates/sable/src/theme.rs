@@ -140,6 +140,24 @@ fn installed_mono(names: &[String]) -> SharedString {
     SharedString::new_static(name)
 }
 
+// GPUI takes IBM Plex Sans as the system font on Linux. Without it, GPUI draws
+// every weight and style with the regular face of a family from its own list.
+fn installed_sans(names: &[String]) -> Option<SharedString> {
+    let families = [
+        "IBM Plex Sans",
+        "Ubuntu",
+        "Adwaita Sans",
+        "Cantarell",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+    ];
+    let name = families
+        .into_iter()
+        .find(|family| names.iter().any(|n| n == family))?;
+    Some(SharedString::new_static(name))
+}
+
 /// The theme on screen, with its colors converted for GPUI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SableTheme {
@@ -259,6 +277,10 @@ pub(crate) fn install_with_family(cx: &mut App, set: ThemeSet, sans: Option<Stri
     state.active.metrics.font_mono = installed_mono(&names);
     if let Some(family) = sans.filter(|family| names.contains(family)) {
         state.active.metrics.font_sans = family.into();
+    } else if cfg!(target_os = "linux")
+        && let Some(family) = installed_sans(&names)
+    {
+        state.active.metrics.font_sans = family;
     }
     cx.set_global(state);
 }
@@ -322,5 +344,15 @@ mod font_tests {
         names.push("JetBrains Mono".to_owned());
         assert_eq!(installed_mono(&names).as_ref(), "JetBrains Mono");
         assert_eq!(installed_mono(&[]).as_ref(), "monospace");
+    }
+
+    #[test]
+    fn missing_system_font_uses_an_installed_family_with_its_weights() {
+        let mut names = vec!["DejaVu Sans Mono".to_owned()];
+        assert_eq!(installed_sans(&names), None);
+        names.push("DejaVu Sans".to_owned());
+        assert_eq!(installed_sans(&names).as_deref(), Some("DejaVu Sans"));
+        names.push("IBM Plex Sans".to_owned());
+        assert_eq!(installed_sans(&names).as_deref(), Some("IBM Plex Sans"));
     }
 }

@@ -21,8 +21,6 @@ struct Hold {
 #[derive(Default)]
 pub(crate) struct ZoomHold {
     lines: Vec<Hold>,
-    /// No frame has been drawn at this zoom yet.
-    fresh: bool,
     settled: bool,
 }
 
@@ -43,7 +41,6 @@ impl ZoomHold {
     /// so that zooming in and out again returns to it.
     fn take(&mut self, book: &TextBook) {
         self.settled = false;
-        self.fresh = true;
         self.lines.retain(|line| line.scroll.offset().y == line.set);
         for pane in book.panes() {
             let doc = book.document(pane);
@@ -81,17 +78,29 @@ impl ZoomHold {
         }
     }
 
-    /// Put each line back where it was. Returns whether anything moved.
+    /// The user went to an edge of the area, even if it was there already.
+    pub(crate) fn forget(&mut self, area: &str) {
+        self.lines.retain(|line| &*line.area != area);
+    }
+
+    /// Put each line back where it was, except in an area that has been
+    /// scrolled since. A key can do that between the frame and this call.
+    /// Returns whether anything moved.
     fn restore(&mut self, book: &TextBook) -> bool {
         let mut moved = false;
         self.lines.retain_mut(|line| {
+            let offset = line.scroll.offset();
+            let max = ContentScrollInfo::measure(&line.scroll).max_offset_px;
+            // The layout clamps an offset past the end.
+            let left = logical(line.set).max(-max);
+            if (logical(offset.y) - left).abs() > 0.5 {
+                return false;
+            }
             let doc = book.document(line.pane);
             let Some(rect) = find(&doc, line) else {
                 return false;
             };
-            let offset = line.scroll.offset();
             let top = logical(line.scroll.bounds().top());
-            let max = ContentScrollInfo::measure(&line.scroll).max_offset_px;
             let next = (logical(offset.y) - (rect.y - top - line.inset)).clamp(-max, 0.);
             if (next - logical(offset.y)).abs() > 0.5 {
                 line.scroll.set_offset(point(offset.x, px(next)));
@@ -143,7 +152,8 @@ impl<A: ModalApp> ModalShell<A> {
             if self.logs.contains_key(id) {
                 continue;
             }
-            if at_end.contains(id) {
+            let held = self.zoom_hold.lines.iter().any(|line| *line.area == **id);
+            if at_end.contains(id) && !held {
                 handle.scroll_to_bottom();
             }
             handle.set_offset(handle.offset() * ratio);
@@ -162,13 +172,6 @@ impl<A: ModalApp> ModalShell<A> {
     pub(crate) fn hold_zoomed_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.zoom_hold.settled || self.zoom_hold.lines.is_empty() {
             return;
-        }
-        // The first layout clamps an offset that is past the end.
-        let first = std::mem::replace(&mut self.zoom_hold.fresh, false);
-        if !first {
-            self.zoom_hold
-                .lines
-                .retain(|line| line.scroll.offset().y == line.set);
         }
         let entity = cx.entity().downgrade();
         window.defer(cx, move |_, cx| {

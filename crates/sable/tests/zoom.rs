@@ -264,3 +264,71 @@ fn a_list_of_controls_keeps_its_place_too() {
         assert!((place(&mut h) - before).abs() < 1., "{key}");
     }
 }
+
+#[test]
+fn a_line_near_the_end_comes_back_after_smaller_text() {
+    let mut h = notes();
+    h.scroll_at(300., 600., 0., -100_000.);
+    h.scroll_at(300., 600., 0., 30.);
+    let line = top(&mut h);
+    for keys in ["ctrl-- ctrl--", "ctrl-+ ctrl-+", "ctrl-+", "ctrl--"] {
+        h.dispatch_key_tokens(keys);
+    }
+    assert_eq!(top(&mut h), line);
+}
+
+#[test]
+fn a_scroll_right_after_a_zoom_wins_over_the_line_held() {
+    for zoom in ["ctrl-+", "ctrl--", "ctrl-0"] {
+        for (key, at_top) in [("shift-g", false), ("g g", true)] {
+            for draws_between in [false, true] {
+                let mut h = notes();
+                h.dispatch_key_tokens("ctrl-+ ctrl-+ j j j j j");
+                assert_eq!(h.observe().focused_id, "scroll:story");
+                h.scroll_at(300., 600., 0., -400.);
+                let keys = format!("{zoom} {key}");
+                if draws_between {
+                    // The frame of the zoom is drawn as the next key arrives.
+                    let strokes = sable::driver::parse_key_sequence(&keys).unwrap();
+                    h.cx.update(|window, cx| {
+                        for stroke in strokes {
+                            window.dispatch_keystroke(stroke, cx);
+                        }
+                    });
+                    h.run_frame();
+                } else {
+                    h.dispatch_keys_in_one_frame(&keys);
+                }
+                let story = h.observe().content_scroll["story"].clone();
+                assert!(story.max_offset_px > 500.);
+                let end = if at_top { 0. } else { story.max_offset_px };
+                assert!(
+                    (story.offset_px - end).abs() < 1.,
+                    "{keys} {draws_between}: {story:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn going_to_an_edge_counts_even_where_the_page_already_is() {
+    for (wheel, zoom, key, back) in [
+        (30., "ctrl-- ctrl--", "shift-g", "ctrl-+ ctrl-+"),
+        (30., "ctrl--", "shift-g", "ctrl-+ ctrl-+ ctrl-+"),
+        (30., "ctrl-- ctrl--", "end", "ctrl-0"),
+        (100_000., "ctrl--", "shift-g", "ctrl-+"),
+    ] {
+        let mut h = notes();
+        h.dispatch_key_tokens("j j j j j");
+        assert_eq!(h.observe().focused_id, "scroll:story");
+        h.scroll_at(300., 600., 0., -100_000.);
+        h.scroll_at(300., 600., 0., wheel);
+        h.dispatch_key_tokens(zoom);
+        h.dispatch_key_tokens(key);
+        h.dispatch_key_tokens(back);
+        let story = h.observe().content_scroll["story"].clone();
+        let short = story.max_offset_px - story.offset_px;
+        assert!(short.abs() < 1., "{zoom} {key} {back}: {story:?}");
+    }
+}
