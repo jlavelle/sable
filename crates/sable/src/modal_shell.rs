@@ -80,11 +80,18 @@ mod search_tests;
 mod values;
 use values::{Editable, Repeat, Restored};
 
+#[path = "waiting_key.rs"]
+mod waiting_key;
+use waiting_key::{PALETTE, WaitingKey};
+
 #[path = "selection.rs"]
 pub(crate) mod selection;
 use selection::{SidewaysBar, ZoomHold};
 
 const CONFIRM_SUMMARY: &str = "confirm:summary";
+/// After this long without a key, the user has seen what changed.
+const TYPING_PAUSE: Duration = Duration::from_millis(700);
+const TARGET_CHANGED: &str = "Target changed · command cancelled";
 
 fn pane_slot(bg: gpui::Hsla) -> gpui::Div {
     div()
@@ -261,15 +268,6 @@ struct BoundHint<M> {
     action: Option<M>,
 }
 
-#[derive(PartialEq)]
-struct OperatorTarget {
-    control: ControlId,
-    table: Option<&'static str>,
-    column: Option<&'static str>,
-    matching_marks: Option<HashSet<String>>,
-    text: Option<String>,
-}
-
 pub struct ModalShell<A: ModalApp> {
     pub app: A,
     focus_handle: FocusHandle,
@@ -278,7 +276,11 @@ pub struct ModalShell<A: ModalApp> {
     command_navigated: bool,
     pending_local: Option<Vec<LocalBinding<ShellOrAppMsg<A::Msg>>>>,
     pending_leader: Vec<LeaderBinding<ShellOrAppMsg<A::Msg>>>,
-    pending_operator: Option<OperatorTarget>,
+    waiting_key: Option<WaitingKey<A::Screen, A::Msg>>,
+    /// What the waiting key was pressed on is gone, so the next key is taken.
+    key_lost: bool,
+    /// Ends the claim of an interrupted gesture on the next key.
+    gesture_pause: Option<Task<()>>,
     hints: HashMap<(String, Option<String>), BoundHint<A::Msg>>,
     interrupted_hint: Option<HintSession<String>>,
     pub screen: A::Screen,
@@ -349,6 +351,7 @@ pub struct ModalShell<A: ModalApp> {
     pending_focus: Option<PendingFocus>,
     filter_origin: Option<(&'static str, String)>,
     refiltered: Option<&'static str>,
+    restored_row: Option<String>,
     restored_rows: Vec<String>,
     current_rows: HashMap<&'static str, String>,
     // The app removed an editor mid-sentence. Text still arriving was meant
@@ -509,7 +512,9 @@ impl<A: ModalApp> ModalShell<A> {
             command_navigated: false,
             pending_local: None,
             pending_leader: Vec::new(),
-            pending_operator: None,
+            waiting_key: None,
+            key_lost: false,
+            gesture_pause: None,
             hints: HashMap::new(),
             interrupted_hint: None,
             screen: first_screen,
@@ -572,6 +577,7 @@ impl<A: ModalApp> ModalShell<A> {
             pending_focus: None,
             filter_origin: None,
             refiltered: None,
+            restored_row: None,
             restored_rows: Vec::new(),
             current_rows: HashMap::new(),
             lost_typing: None,
@@ -837,6 +843,7 @@ impl<A: ModalApp> ModalShell<A> {
             want_y: self.want_y,
             part: self.part,
             return_table: self.row_destination(),
+            row: self.focused_row().map(|(_, key)| key.to_owned()),
             rows: self
                 .focused_row()
                 .and_then(|(table, _)| self.table_row_order.get(table))
@@ -1010,24 +1017,6 @@ impl<A: ModalApp> ModalShell<A> {
         (stays, moved)
     }
 
-    /// Someone is in the middle of a command on what has the focus here, so an
-    /// update of the app must not move it. The command has ended by the time
-    /// that its own update runs.
-    fn holds_area(&self, id: &str) -> bool {
-        let clip = if self.table_scrolls.contains_key(id) {
-            format!("clip:table:{id}")
-        } else {
-            content_clip_id(id)
-        };
-        let inside = |c: &RegisteredControl<A::Msg>| {
-            let own = c.scroll_clip.as_deref();
-            c.row_table() == Some(id) || self.bounds_book.is_clipped_by(own, &clip)
-        };
-        self.reading.is_none()
-            && self.mode.awaits_key()
-            && self.focused_control().is_some_and(inside)
-    }
-
     /// The first row takes the focus from one that the top doesn't show.
     fn focus_top(&mut self, table: &str, takes_focus: bool) -> bool {
         let clip = format!("clip:table:{table}");
@@ -1062,7 +1051,7 @@ impl<A: ModalApp> ModalShell<A> {
         let moves = takes_focus
             && self.reading.is_none()
             && !matches!(self.mode, ModalMode::VimEdit { .. })
-            && !self.mode.awaits_key()
+            && !self.mode.in_command()
             && hidden(&self.focused_id);
         if moves {
             self.set_focus_id_no_reveal(self.stop_on_arrival(&row));
@@ -1236,6 +1225,7 @@ impl<A: ModalApp> ModalShell<A> {
         self.want_y = snap.want_y;
         self.part = snap.part;
         self.return_table = snap.return_table;
+        self.restored_row = snap.row;
         self.restored_rows = snap.rows;
     }
 
@@ -1356,6 +1346,7 @@ impl<A: ModalApp> ModalShell<A> {
             self.window_active,
         );
         self.app.update(msg, &mut ctx);
+        self.end_wait_for_key(cx);
         let recorded = ctx.recorded_change();
         for effect in ctx.drain_effects() {
             #[cfg(any(test, feature = "testkit"))]
@@ -1563,10 +1554,11 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn apply_effect(&mut self, effect: ShellEffect<A::Screen, A::Msg>, cx: &mut Context<Self>) {
+        let Some(effect) = self.postpone(effect) else {
+            return;
+        };
         let align_region = matches!(effect, ShellEffect::AlignRegion(..));
         match effect {
-            ShellEffect::ScrollToTop(id) | ShellEffect::ScrollToEnd(id) if self.holds_area(&id) => {
-            }
             ShellEffect::ScrollToTop(id) => {
                 if self.table_scrolls.contains_key(id.as_str()) {
                     self.scroll_table_to_top(&id, cx);
@@ -1697,7 +1689,7 @@ impl<A: ModalApp> ModalShell<A> {
             }
             ShellEffect::CloseOverlay(id) => {
                 if self.overlays.top().is_some_and(|o| o.id == id) {
-                    self.retire_layer_input();
+                    self.retire_layer_input(cx);
                     // Commit while the field still owns focus. Otherwise a
                     // validation redirect can edit a namesake underneath.
                     if matches!(self.mode, ModalMode::VimEdit { .. }) {
@@ -1722,6 +1714,7 @@ impl<A: ModalApp> ModalShell<A> {
                     self.mode = self.rest_mode();
                     self.restore_focus(frame.saved_focus);
                 }
+                self.end_wait_for_key(cx);
             }
             ShellEffect::ExpireLocalCommands(reason) => self.expire_local_commands(reason),
             ShellEffect::ClearSearch => {
@@ -1853,7 +1846,7 @@ impl<A: ModalApp> ModalShell<A> {
         }
         // The first focus request for the new layer must work in this
         // update, even if a selection was active on the previous screen.
-        self.retire_layer_input();
+        self.retire_layer_input(cx);
         self.exit_text(cx);
         self.exit_any_vim_edit(cx);
         let saved_focus = self.snapshot_focus();
@@ -1924,7 +1917,7 @@ impl<A: ModalApp> ModalShell<A> {
         let Some(frame) = self.overlays.pop() else {
             return false;
         };
-        self.retire_layer_input();
+        self.retire_layer_input(cx);
         self.mode = self.rest_mode();
         self.restore_focus(frame.saved_focus);
         let dismiss_msg = match frame.spec.spec {
@@ -1940,6 +1933,7 @@ impl<A: ModalApp> ModalShell<A> {
         if let Some(m) = dismiss_msg {
             self.dispatch_shell_or_app(m, cx);
         }
+        self.end_wait_for_key(cx);
         cx.notify();
         true
     }
@@ -1947,13 +1941,24 @@ impl<A: ModalApp> ModalShell<A> {
     /// Completes top overlay with an accepting terminal Msg (confirm_msg or on_pick):
     /// pops stack, restores focus, and emits ONLY `terminal_msg` (NEVER `on_dismiss`!).
     fn accept_top_overlay(&mut self, terminal_msg: ShellOrAppMsg<A::Msg>, cx: &mut Context<Self>) {
+        let is_palette = self
+            .overlays
+            .top()
+            .is_some_and(|f| f.id.as_str() == PALETTE);
+        let from_app = matches!(terminal_msg, ShellOrAppMsg::App(_));
+        let refused = is_palette && from_app && self.has_lost_row();
         if let Some(frame) = self.overlays.pop() {
-            self.retire_layer_input();
+            self.retire_layer_input(cx);
             self.mode = self.rest_mode();
             self.restore_focus(frame.saved_focus);
         }
         self.set_status(String::new());
-        self.dispatch_shell_or_app(terminal_msg, cx);
+        if refused {
+            self.set_status(TARGET_CHANGED.into());
+        } else {
+            self.dispatch_shell_or_app(terminal_msg, cx);
+        }
+        self.end_wait_for_key(cx);
         cx.notify();
     }
 
@@ -2043,7 +2048,7 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn hold_typing(&mut self, cx: &mut Context<Self>) {
-        let pause = cx.background_executor().timer(Duration::from_millis(700));
+        let pause = cx.background_executor().timer(TYPING_PAUSE);
         self.lost_typing = Some(cx.spawn(async move |this, cx| {
             pause.await;
             let _ = this.update(cx, |shell, _| shell.lost_typing = None);
@@ -2208,7 +2213,7 @@ impl<A: ModalApp> ModalShell<A> {
 
     // A worker can put a dialog under the last letter of a tag. Keep just
     // enough of the old session to recognize the rest of that gesture.
-    fn retire_layer_input(&mut self) {
+    fn retire_layer_input(&mut self, cx: &mut Context<Self>) {
         self.retire_press();
         if let Some(session) = self
             .mode
@@ -2217,6 +2222,17 @@ impl<A: ModalApp> ModalShell<A> {
             && (!session.prefix.is_empty() || !session.action.is_persistent())
         {
             self.interrupted_hint = Some(session.clone());
+        }
+        self.cover_waiting_key(cx);
+        if self.key_lost || self.interrupted_hint.is_some() {
+            let pause = cx.background_executor().timer(TYPING_PAUSE);
+            self.gesture_pause = Some(cx.spawn(async move |this, cx| {
+                pause.await;
+                let _ = this.update(cx, |shell, _| {
+                    shell.key_lost = false;
+                    shell.interrupted_hint = None;
+                });
+            }));
         }
     }
 
@@ -2258,6 +2274,7 @@ impl<A: ModalApp> ModalShell<A> {
         self.pending_press = None;
         self.press_saved = false;
         self.interrupted_hint = None;
+        self.key_lost = false;
         self.block_repeats = true;
         let (x, y) = (logical(event.position.x), logical(event.position.y));
         let target = self.control_at(x, y).map(|c| c.id.clone());
@@ -2381,6 +2398,7 @@ impl<A: ModalApp> ModalShell<A> {
             self.search_origin_focus = None;
             self.set_status(String::new());
             self.mode = self.rest_mode();
+            self.abandon_waiting_key();
             cx.notify();
         }
     }
@@ -2535,7 +2553,7 @@ impl<A: ModalApp> ModalShell<A> {
             }
             return;
         }
-        self.retire_layer_input();
+        self.retire_layer_input(cx);
         self.exit_text(cx);
         self.hold_gone_field(cx);
         self.exit_any_vim_edit(cx);
@@ -2692,14 +2710,18 @@ impl<A: ModalApp> ModalShell<A> {
             entries,
             on_dismiss: ShellOrAppMsg::ShellCommand("noop".into()),
         };
+        self.hold_row();
         self.push_internal_overlay(
-            OverlayId::new("palette"),
+            OverlayId::new(PALETTE),
             ActiveOverlaySpec::Picker(picker),
             cx,
         );
     }
 
     fn edit_command_line(&mut self, line: String) {
+        if !matches!(self.mode, ModalMode::Command { .. }) {
+            self.hold_row();
+        }
         self.mode = ModalMode::Command { line, selected: 0 };
         self.command_navigated = false;
     }
@@ -5975,44 +5997,6 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
-    // Bind yy and dd to the same records across both key presses. A
-    // reorder is fine. Losing a recipient or substituting a row is not.
-    fn operator_target(&self) -> Option<OperatorTarget> {
-        let c = self.focused_control()?;
-        let matching_marks = c.table_id.and_then(|table| {
-            let marks = self.table_selections.get(table).filter(|s| !s.is_empty())?;
-            let rows = self.table_row_order.get(table)?;
-            Some(
-                rows.iter()
-                    .filter(|id| marks.contains(id))
-                    .cloned()
-                    .collect(),
-            )
-        });
-        Some(OperatorTarget {
-            control: c.id.clone(),
-            table: c.table_id,
-            column: self.part.column(),
-            matching_marks,
-            text: self.focused_editable().map(|e| e.value),
-        })
-    }
-
-    fn operator_still_applies(&mut self) -> bool {
-        if self
-            .pending_operator
-            .take()
-            .is_some_and(|bound| Some(bound) == self.operator_target())
-        {
-            // The next command owns its receipt, even if the app chooses
-            // to say nothing. Never invite a repeat on a replacement row.
-            self.set_status(String::new());
-            return true;
-        }
-        self.set_status("Target changed · command cancelled".into());
-        false
-    }
-
     fn yank_focused_or_selection(&mut self, cx: &mut Context<Self>) {
         // 1. Visual range yank (in view order)
         if matches!(self.mode, ModalMode::UiVisual { .. }) {
@@ -6531,7 +6515,11 @@ impl<A: ModalApp> ModalShell<A> {
         // Check app-registered Ex commands first
         for ex in self.app.ex_commands() {
             if let Some(msg) = (ex.on_run)(cmd) {
-                self.dispatch_app_msg(msg, cx);
+                if self.has_lost_row() {
+                    self.set_status(TARGET_CHANGED.into());
+                } else {
+                    self.dispatch_app_msg(msg, cx);
+                }
                 return;
             }
         }
@@ -6572,7 +6560,7 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn expire_local_commands(&mut self, reason: String) {
-        let id = OverlayId::new("palette");
+        let id = OverlayId::new(PALETTE);
         if self.pending_local.is_none()
             && self.pending_leader.is_empty()
             && !self.overlays.contains(&id)
@@ -6878,9 +6866,9 @@ impl<A: ModalApp> ModalShell<A> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.in_key = true;
+        self.begin_key();
         self.handle_key_down(event, window, cx);
-        self.in_key = false;
+        self.end_key(cx);
     }
 
     fn handle_key_down(
@@ -6959,6 +6947,10 @@ impl<A: ModalApp> ModalShell<A> {
         }
 
         if self.handle_text_key(event, cx) {
+            return;
+        }
+        if self.refuse_lost_key(ks) {
+            cx.notify();
             return;
         }
 
@@ -7522,20 +7514,20 @@ impl<A: ModalApp> ModalShell<A> {
                 }
                 PendingUiChord::Yank => {
                     self.mode = self.rest_mode();
-                    if ch == Some('y') && self.operator_still_applies() {
+                    if ch == Some('y') && self.operator_applies() {
                         self.yank_focused_or_selection(cx);
                     }
                 }
                 PendingUiChord::Delete => {
                     self.mode = self.rest_mode();
-                    if ch == Some('d') && self.operator_still_applies() {
+                    if ch == Some('d') && self.operator_applies() {
                         self.delete_focused(cx);
                     }
                 }
                 PendingUiChord::Retype => {
                     self.mode = self.rest_mode();
                     if ch == Some('c')
-                        && self.operator_still_applies()
+                        && self.operator_applies()
                         && !self.reveal_hidden_action("retype", cx)
                     {
                         self.retype(cx);
@@ -7671,7 +7663,6 @@ impl<A: ModalApp> ModalShell<A> {
                 };
             }
             (_, Some('c')) => {
-                self.pending_operator = self.operator_target();
                 self.mode = ModalMode::UiNormal {
                     count: None,
                     pending: Some(PendingUiChord::Retype),
@@ -7682,7 +7673,6 @@ impl<A: ModalApp> ModalShell<A> {
             (_, Some('p')) => self.paste(times, cx),
             (_, Some('.')) => self.repeat_change(count, cx),
             (_, Some('y')) => {
-                self.pending_operator = self.operator_target();
                 self.mode = ModalMode::UiNormal {
                     count: None,
                     pending: Some(PendingUiChord::Yank),
@@ -7690,7 +7680,6 @@ impl<A: ModalApp> ModalShell<A> {
                 };
             }
             (_, Some('d')) => {
-                self.pending_operator = self.operator_target();
                 self.mode = ModalMode::UiNormal {
                     count: None,
                     pending: Some(PendingUiChord::Delete),
@@ -10470,6 +10459,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         }
         let previous_rows = std::mem::replace(&mut self.table_row_order, new_table_order);
         let refiltered = self.refiltered.take();
+        let restored_row = self.restored_row.take();
         let restored_rows = std::mem::take(&mut self.restored_rows);
         self.table_yank_hooks = new_table_yank_hooks;
         self.frame_errors = frame_errors;
@@ -10722,8 +10712,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let neighbor = row_table
             .filter(|id| refiltered != Some(*id))
             .and_then(|id| {
-                let key = focused_key
+                let key = restored_row
                     .as_deref()
+                    .or(focused_key.as_deref())
                     .or_else(|| self.focused_id.strip_prefix(&format!("{id}:row:")))?;
                 let rows: Vec<&str> = previous_rows
                     .get(id)
@@ -10764,8 +10755,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
         });
         // A temporary fallback (often Clear) can still be mounted after a
         // correction. Restore row navigation unless focus moved explicitly.
-        let restore =
-            self.return_table.is_some() && result.is_some_and(|c| c.id.as_str() != self.focused_id);
+        let restore = self.waiting_key.is_none()
+            && self.return_table.is_some()
+            && result.is_some_and(|c| c.id.as_str() != self.focused_id);
         let lost = self.focused_control().is_none();
         let mut came_back = false;
         let replacement = if lost && !overlay_open && !self.focused_id.is_empty() {
@@ -10847,21 +10839,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 need_refresh = true;
             }
         }
-        // Even a temporary disappearance retires the gesture. Keep the
-        // chord pending so its second letter cannot start another command.
-        if self.pending_operator.is_some()
-            && (!matches!(
-                self.mode,
-                ModalMode::UiNormal {
-                    pending: Some(
-                        PendingUiChord::Delete | PendingUiChord::Yank | PendingUiChord::Retype
-                    ),
-                    ..
-                }
-            ) || self.pending_operator != self.operator_target())
-        {
-            self.pending_operator = None;
-        }
+        self.check_waiting_key();
         let (stays, brought) = self.bring_focus();
         let at_top = self.settle_tops(window, cx);
         need_refresh |= stays || brought;

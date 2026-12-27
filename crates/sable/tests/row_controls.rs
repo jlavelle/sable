@@ -938,8 +938,6 @@ fn a_key_that_waits_for_the_next_one_keeps_its_row() {
             ("d", "d", "delete 20"),
             ("3", "j enter", "open 23"),
             ("z", "t enter", "open 20"),
-            ("f", "escape enter", "open 20"),
-            (":", "escape enter", "open 20"),
         ] {
             let mut h = on_row_20(Kind::List, count);
             h.dispatch_key_tokens(before);

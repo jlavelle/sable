@@ -212,7 +212,7 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
         let mut reader = state.reader(row.as_deref(), busy, handle);
         let searches = matches!(env.mode, ModalMode::Search { .. });
         reader.searches = searches && !is_covered && row.is_some();
-        reader.waits = env.mode.awaits_key() && !is_covered && row.is_some();
+        reader.waits = env.mode.in_command() && !is_covered && row.is_some();
         let pauses = reader.pauses() || reader.waits;
         let revealed = {
             let mut window = state.window.borrow_mut();
@@ -285,13 +285,15 @@ impl LogState {
         busy: bool,
         handle: &ScrollHandle,
     ) -> Reader<'a> {
+        let scrolled = self.window.borrow().is_scrolled(handle);
+        let owes_end = self.tail.as_ref().is_some_and(|tail| tail.owes_end);
         Reader {
             row,
             busy,
             searches: false,
             waits: false,
-            scrolled: self.window.borrow().is_scrolled(handle),
-            at_bottom: ContentScrollInfo::measure(handle).is_at_end(),
+            scrolled,
+            at_bottom: owes_end && !scrolled || ContentScrollInfo::measure(handle).is_at_end(),
         }
     }
 

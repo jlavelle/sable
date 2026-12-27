@@ -23,6 +23,7 @@ pub(crate) struct Reader<'a> {
     pub(crate) waits: bool,
     /// The view moved since it was drawn.
     pub(crate) scrolled: bool,
+    /// The end is in view, or would be if nothing had held it back.
     pub(crate) at_bottom: bool,
 }
 
@@ -38,8 +39,9 @@ pub(crate) struct Tail {
     /// Set in a frame that begins with the focus in a row: whether the end
     /// was in view.
     left_at_bottom: Option<bool>,
-    /// The last frame left it to the next one to show the end.
-    owes_end: bool,
+    /// The last frame left it to the next one to show the end. Until then,
+    /// the reader counts as being there.
+    pub(crate) owes_end: bool,
     /// The row that the app put the focus on after the last frame.
     asked: Option<String>,
     pub(crate) following: bool,

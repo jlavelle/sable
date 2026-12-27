@@ -5327,7 +5327,8 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     /// for a mounted control or one added by the same update. In a long list,
     /// a control whose ID holds the key of its row need not be in view. An
     /// absent ID expires after the next view. Never redirects an active editor, text
-    /// selection or feedback session, or crosses to another layer.
+    /// selection or feedback session, or crosses to another layer. While a key
+    /// such as `,` waits for the next one, the focus moves after that command.
     pub fn focus_control(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::FocusControl(id.into()));
     }
@@ -5348,8 +5349,9 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
 
     /// Reveal the start of a mounted content area or table after replacing its
     /// contents, such as a list that the app narrows while a filter is typed.
-    /// Does nothing where someone has a range open or is in the middle of a
-    /// command. A command can still call it from its own update.
+    /// Does nothing where someone has a range open, and waits for the end of a
+    /// command that has only its first key. A command can call it from its own
+    /// update.
     pub fn scroll_to_top(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::ScrollToTop(id.into()));
     }
@@ -5358,8 +5360,8 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     /// added in this update. Resumes automatic following in
     /// [UiFrame::live_log] and [UiFrame::live_list_with]. A focus on a row
     /// moves to the last one, unless [Self::focus_control] chooses a control
-    /// afterwards. Like [Self::scroll_to_top], it leaves an open range and a
-    /// command that waits for its next key alone.
+    /// afterwards. It treats a range or a key that waits as
+    /// [Self::scroll_to_top] does.
     pub fn scroll_to_end(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::ScrollToEnd(id.into()));
     }

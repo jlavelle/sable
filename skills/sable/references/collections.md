@@ -1,6 +1,6 @@
 # ModalItem, table and stable identity
 
-If switching discards work, open with Enter and keep the key. A preview and a toolbar button follow `ctx.current_row("jobs")`, never the first row. Name it near the buttons with `ui.current_row("jobs")` in `TextFit::End`, so rows stay. A removed row passes on focus. From the toolbar, `current_row` is then `None`, as when a narrow layout hides the table.
+If switching discards work, open with Enter and keep the key. Previews and toolbar buttons follow `ctx.current_row("jobs")`, never the first row. Name it there with `ui.current_row("jobs")` in `TextFit::End`, so rows stay. Keep keys stable on refresh, or rows count as removed. A removed row passes on focus. From the toolbar, `current_row` is then `None`, as when a narrow layout hides the table.
 
 ```rust
 use sable::prelude::*;
@@ -31,9 +31,9 @@ fn jobs(ui: &mut UiFrame<u64>, rows: &[Job]) -> SableElement {
 }
 ```
 
-`ui.collection` and pickers use `ModalItem` too. `yank_selection` sets a bulk format. `.render(|j| badge)` draws a cell. `ui.table_with_tone(&spec, rows, tone, on_activate)` colors rows by item and `TableRowState`. `spec.grouped_by(|j| j.state.clone())` draws headings. `counted_by` picks the rows to count. `list: true` drops titles and stripes. [Draw rows with `ui`](documents.md) for links.
+`ui.collection` and pickers use `ModalItem` too. `yank_selection` sets a bulk format. `.render(|j| badge)` draws a cell. `ui.table_with_tone(&spec, rows, tone, on_activate)` colors rows by item and `TableRowState`. `spec.grouped_by(|j| j.state.clone())` draws headings. `counted_by` picks rows to count. `list: true` drops titles and stripes. [Draw rows with `ui`](documents.md) for links.
 
-- `:sort title` uses the key. `:sort none` resets. With `.editable(read, on_commit)`, Enter on the cell edits it.
-- `:filter query` matches a phrase ignoring case and repeated spaces. `/` starts at the focused control and prefers literal text. Focus stands on `jobs:row:7`, a cell `jobs:cell:7:title` or a [checkbox](batch.md) `jobs:check:7`. Show `ui.table_filter("jobs")`, a count, `ui.table_filter_reset("jobs", "clear", "Show all", Msg::Clear)` even at zero. `ctx.set_table_filter("jobs", "")` clears it.
+- `:sort title` uses the key. `:sort none` resets. With `.editable(read, on_commit)`, Enter edits the cell.
+- `:filter query` matches a phrase, ignoring case and extra spaces. `/` starts at the focus and prefers literal text. Focus stands on `jobs:row:7`, a cell `jobs:cell:7:title` or a [checkbox](batch.md) `jobs:check:7`. Show `ui.table_filter("jobs")`, a count, `ui.table_filter_reset("jobs", "clear", "Show all", Msg::Clear)` even at 0. `ctx.set_table_filter("jobs", "")` clears it.
 
-After mounting, guard row hints with `ui.row_commands_available("jobs")`. Enter accepts a range during `v j`. [Batch actions](batch.md) splits matching and hidden marks.
+Once mounted, guard row hints with `ui.row_commands_available("jobs")`. Enter accepts a range during `v j`. [Batch actions](batch.md) splits matching and hidden marks.

@@ -946,14 +946,18 @@ impl ModalMode {
         )
     }
 
-    /// The next key acts on what has the focus now, or on a label or match
-    /// that is shown.
+    /// The user has begun a command on what has the focus now, or on a label
+    /// or match that is shown.
+    pub const fn in_command(&self) -> bool {
+        self.awaits_key() || matches!(self, Self::UiVisual { .. } | Self::Search { .. })
+    }
+
+    /// A key such as `,`, a count or `d` waits for the next one, or `:` for a
+    /// command.
     pub const fn awaits_key(&self) -> bool {
         matches!(
             self,
-            Self::UiVisual { .. }
-                | Self::Hint(_)
-                | Self::Search { .. }
+            Self::Hint(_)
                 | Self::Command { .. }
                 | Self::UiNormal { count: Some(_), .. }
                 | Self::UiNormal {

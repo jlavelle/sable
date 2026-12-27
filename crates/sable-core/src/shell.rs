@@ -310,6 +310,8 @@ pub struct FocusSnapshot {
     pub part: RowPart,
     /// Keep row commands in this table if the saved target disappears.
     pub return_table: Option<&'static str>,
+    /// The key of the focused row, or of the row around the focused control.
+    pub row: Option<String>,
     /// Row keys around a focused row, in view order. If the row leaves while
     /// a layer is open, focus can still return beside it.
     pub rows: Vec<String>,
@@ -325,6 +327,7 @@ impl FocusSnapshot {
             want_y: None,
             part: RowPart::Whole,
             return_table: None,
+            row: None,
             rows: Vec::new(),
         }
     }
