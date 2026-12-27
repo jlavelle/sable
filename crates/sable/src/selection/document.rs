@@ -8,7 +8,7 @@ use gpui::{
     Window, fill, point, size,
 };
 use sable_core::core::{DEFAULT_HINT_KEYS, Dir2D, HintAction, HintSession, Rect2D};
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy)]
@@ -24,6 +24,7 @@ pub(super) struct Cell {
 pub(super) struct Block {
     pub(super) area: Option<Rc<str>>,
     region: Option<Rc<str>>,
+    row: Option<Rc<str>>,
     bytes: Range<usize>,
     pub(super) cells: Range<usize>,
     pub(super) clip: Rect2D,
@@ -211,6 +212,7 @@ impl Document {
             self.blocks.push(Block {
                 area: part.area.clone(),
                 region: part.region.clone(),
+                row: part.row.clone(),
                 bytes: base..self.text.len(),
                 cells: start..self.cells.len(),
                 clip: part.clip,
@@ -493,6 +495,60 @@ impl Document {
         &self.blocks[self.cells[range.start].block..=self.cells[range.end - 1].block]
     }
 
+    /// The rows of an area at the ends of a range, if it holds any text of the
+    /// area. None is an end outside the area.
+    pub(super) fn rows_in(
+        &self,
+        area: &str,
+        cells: &Range<usize>,
+    ) -> Option<(Option<&str>, Option<&str>)> {
+        let inside = |b: &Block| b.area.as_deref() == Some(area) && b.row.is_some();
+        let first = self.blocks.iter().position(inside)?;
+        let last = self.blocks.iter().rposition(inside)?;
+        let from = self.cells[cells.start].block;
+        let to = self.cells[cells.end - 1].block;
+        if to < first || from > last {
+            return None;
+        }
+        let rows = |i: usize| self.blocks[i].row.as_deref();
+        let start = (from >= first)
+            .then(|| (from..=last).find_map(rows))
+            .flatten();
+        let end = (to <= last)
+            .then(|| (first..=to).rev().find_map(rows))
+            .flatten();
+        Some((start, end))
+    }
+
+    /// Whether these blocks still say the same. Rows of a long table come and
+    /// go as it scrolls, so one that is not laid out counts as unchanged.
+    pub(super) fn keeps_rows(&self, before: &Document, blocks: &[Block]) -> bool {
+        type Texts<'a> = HashMap<(Option<&'a str>, &'a str), Vec<&'a str>>;
+        fn texts<'a>(doc: &'a Document, blocks: &'a [Block]) -> Texts<'a> {
+            let mut rows = Texts::new();
+            for block in blocks {
+                if let Some(row) = &block.row {
+                    let texts = rows.entry((block.area.as_deref(), &**row)).or_default();
+                    texts.push(&doc.text[block.bytes.clone()]);
+                }
+            }
+            rows
+        }
+        let (was, now) = (texts(before, &before.blocks), texts(self, &self.blocks));
+        blocks.iter().all(|block| match &block.row {
+            Some(row) => {
+                let row = (block.area.as_deref(), &**row);
+                now.get(&row)
+                    .is_none_or(|texts| was.get(&row) == Some(texts))
+            }
+            None => {
+                let text = &before.text[block.bytes.clone()];
+                let same = |b: &Block| b.same_owner(block) && self.text[b.bytes.clone()] == *text;
+                self.blocks.iter().any(same)
+            }
+        })
+    }
+
     fn blocks_like(&self, block: &Block) -> Vec<&Block> {
         self.blocks.iter().filter(|b| b.same_owner(block)).collect()
     }
@@ -502,9 +558,23 @@ impl Document {
     pub(super) fn remap(&self, old: &Document, i: usize) -> Option<usize> {
         let cell = old.cells.get(i)?;
         let before = &old.blocks[cell.block];
+        let text = &old.text[before.bytes.clone()];
+        let land = |after: &Block| {
+            let byte = after.bytes.start + (cell.start - before.bytes.start);
+            let offset = self.cells[after.cells.clone()].partition_point(|c| c.start <= byte);
+            (*text == self.text[after.bytes.clone()])
+                .then(|| after.cells.start + offset.saturating_sub(1))
+        };
+        let same_row = |b: &&Block| b.same_owner(before) && b.row == before.row;
+        if before.row.is_some()
+            && let Some(nth) =
+                (old.blocks.iter().filter(same_row)).position(|b| std::ptr::eq(b, before))
+            && let Some(cell) = self.blocks.iter().filter(same_row).nth(nth).and_then(land)
+        {
+            return Some(cell);
+        }
         let mine = old.blocks_like(before);
         let now = self.blocks_like(before);
-        let text = &old.text[before.bytes.clone()];
         let index = mine.iter().position(|b| std::ptr::eq(*b, before))?;
         let same = |a: &[&Block], b: &[&Block]| {
             a.iter()
@@ -534,13 +604,7 @@ impl Document {
                 _ => return None,
             }
         };
-        let after = now[to];
-        if *text != self.text[after.bytes.clone()] {
-            return None;
-        }
-        let byte = after.bytes.start + (cell.start - before.bytes.start);
-        let offset = self.cells[after.cells.clone()].partition_point(|c| c.start <= byte);
-        Some(after.cells.start + offset.saturating_sub(1))
+        land(now[to])
     }
 
     // Source line endings and suppressed spaces share a stop with the

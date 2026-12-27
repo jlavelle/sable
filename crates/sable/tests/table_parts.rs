@@ -27,6 +27,7 @@ enum Msg {
     Open(&'static str),
     Gate(&'static str, String),
     Drop(&'static str),
+    Rows(Vec<Trip>),
     Dialog,
     Focus(&'static str),
     Close,
@@ -83,6 +84,7 @@ impl ModalApp for Trips {
             Msg::Gate(id, gate) => {
                 self.rows.iter_mut().find(|t| t.id == id).unwrap().gate = gate;
             }
+            Msg::Rows(rows) => self.rows = rows,
             Msg::Drop(id) => self.rows.retain(|t| t.id != id),
             Msg::Dialog => ctx.open_modal(
                 OverlayId::new("trips"),
@@ -150,6 +152,56 @@ fn a_page_and_a_dialog_step_through_the_same_parts() {
                 ("w", "trips:cell:c:gate"),
                 ("g g", "trips:cell:a:gate"),
                 ("9 9 b", "trips:check:a"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_long_table_keeps_its_parts_and_its_editor() {
+    for dialog in [false, true] {
+        let mut h = trips(true, dialog);
+        let rows = (0..300).map(|n| Trip {
+            id: Box::leak(format!("t{n}").into_boxed_str()),
+            gate: (n % 7).to_string(),
+        });
+        h.dispatch_app_msg(Msg::Rows(rows.collect()));
+        walk(
+            &mut h,
+            &[
+                ("g g 0", "trips:check:t0"),
+                ("2 w", "trips:cell:t0:id"),
+                ("9 0 j", "trips:cell:t90:id"),
+                ("w", "trips:cell:t90:gate"),
+                ("shift-g", "trips:cell:t299:gate"),
+                ("w", "trips:cell:t299:gate"),
+                ("g g", "trips:cell:t0:gate"),
+                ("ctrl-d", "trips:cell:t6:gate"),
+            ],
+        );
+        h.dispatch_app_msg(Msg::Focus("trips:cell:t200:gate"));
+        assert_eq!(h.observe().focused_id, "trips:cell:t200:gate");
+        h.assert_target_visible("trips:cell:t200:gate");
+        h.dispatch_key_tokens("y y");
+        assert_eq!(h.clipboard_text().as_deref(), Some("4"));
+
+        h.dispatch_key_tokens("enter");
+        h.simulate_input("9");
+        let at = h.target_bounds("trips:row:t200");
+        (0..30).for_each(|_| h.scroll_at(at.x + 50., at.y, 0., 90.));
+        h.dispatch_key_tokens("enter");
+        let gate = h.read_app(|app| app.rows[200].gate.clone());
+        assert!(gate.contains('9'), "{gate}");
+
+        h.click_target("trips:col:gate");
+        h.click_target("trips:row:t291");
+        walk(
+            &mut h,
+            &[
+                ("g g 0", "trips:check:t0"),
+                ("4 2 j", "trips:check:t294"),
+                ("j", "trips:check:t1"),
+                ("k", "trips:check:t294"),
             ],
         );
     }

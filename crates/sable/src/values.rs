@@ -129,6 +129,10 @@ impl<A: ModalApp> ModalShell<A> {
         self.editable(ctrl, place.column.map_or(RowPart::Whole, RowPart::Cell))
     }
 
+    pub(super) fn is_out_of_sight(&self, place: &Place) -> bool {
+        self.editable_at(place).is_none() && self.may_be_undrawn(&place.control)
+    }
+
     /// Send a value to the app and record how to take it back.
     pub(super) fn store(&mut self, to: Editable<A::Msg>, value: String, cx: &mut Context<Self>) {
         let Some(msg) = to.message(&value) else {
@@ -209,7 +213,7 @@ impl<A: ModalApp> ModalShell<A> {
     fn refuse_text(&mut self) {
         let row = self
             .focused_control()
-            .is_some_and(|c| c.parts.iter().any(|part| c.cell_edit(*part).is_some()));
+            .is_some_and(|c| c.parts().iter().any(|part| c.cell_edit(*part).is_some()));
         self.set_status(if row { TO_A_CELL } else { NOT_TEXT }.into());
     }
 
@@ -336,10 +340,8 @@ impl<A: ModalApp> ModalShell<A> {
         };
         match change {
             Repeat::Flip => {
-                if self.focused_control().is_some_and(|c| {
-                    c.kind == TargetKind::Toggle
-                        || c.table_id.is_some() && c.table_row_key.is_some()
-                }) {
+                let turns = |c: &RegisteredControl<A::Msg>| c.kind == TargetKind::Toggle;
+                if self.focused_control().is_some_and(turns) || self.focused_row().is_some() {
                     self.toggle_mark_or_control(cx);
                 } else {
                     self.set_status("Nothing here to flip".into());

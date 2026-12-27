@@ -590,6 +590,12 @@ impl Rng {
     }
 }
 
+/// Lay out every row of the tables on this thread, however long they are, to
+/// compare a long table with one that leaves nothing out.
+pub fn draw_all_rows(on: bool) {
+    crate::row_window::DRAWS_ALL.set(on);
+}
+
 /// Runs every app command, on `,` and on Space, on every numbered screen at one
 /// window size and tabs once through what it shows. Fails on a broken
 /// invariant or when focus lands on a control that is not in full view. Run it
@@ -638,7 +644,8 @@ pub fn verify_local_commands<A: ModalApp + Default>(width: f32, height: f32) {
 
 /// Zooms each numbered screen to 200% in a tall and in a wide window. Fails when
 /// the movement keys cannot reach a control, or when one is not in full view on
-/// its turn. Rows of a table count as one stop.
+/// its turn. Rows of a table count as one stop, from which `w` has to reach the
+/// controls in a row.
 pub fn verify_zoomed<A: ModalApp + Default>() {
     let screens = ShellTestHarness::new(A::default())
         .read_shell(|s, _| s.app().screens().len())
@@ -683,6 +690,20 @@ pub fn verify_zoomed<A: ModalApp + Default>() {
                     .collect()
             });
             assert!(missed.is_empty(), "{at}: no key reaches {missed:?}");
+            let inner: Vec<_> = h.read_shell(|s, _| s.controls_in_rows().collect());
+            for (row, id) in &inner {
+                h.view
+                    .update(&mut h.cx, |shell, cx| shell.focus_stop_at(row, cx));
+                h.run_frame();
+                for _ in 0..inner.len() {
+                    if h.observe().focused_id == *id {
+                        break;
+                    }
+                    h.dispatch_key_tokens("w");
+                }
+                assert_eq!(h.observe().focused_id, *id, "{at}: w does not reach it");
+                h.assert_target_visible(id);
+            }
         }
     }
 }

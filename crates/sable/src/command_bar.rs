@@ -154,7 +154,7 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
             .map(|cmd| &cmd.id)
             .chain((split == commands.len()).then_some(&id))
         {
-            if !self.seen_ids.insert(key.clone()) {
+            if !self.seen_ids.insert(ControlId::new(key)) {
                 self.frame_errors
                     .push(FrameError::DuplicateControlId(key.clone()));
             }

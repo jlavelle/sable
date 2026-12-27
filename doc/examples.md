@@ -17,6 +17,7 @@ Each [Cargo example](../crates/sable-demo/examples/) runs independently. Start w
 | What stays visible while I edit and review a notice? | [Screen composition](#screen-composition) |
 | Can I still find Print after a resize? | [Adaptive commands](#adaptive-commands) |
 | Which Basel train can I catch after 07:20? | [Scannable rows](#scannable-rows) |
+| Can I comment on a few lines of a long text? | [Long document](#long-document) |
 | Which marks will this action affect? | [Batch actions](#batch-actions) |
 | Will I lose my place or my reply when the log changes? | [Live reading](#live-reading) |
 | How recent is this platform number? | [Data states](#data-states) |
@@ -244,6 +245,12 @@ Try `Space Space`, type `print` and press Enter. Check one print and zero PDF co
 The [departure board](../crates/sable-demo/examples/scannable-rows.rs) starts on the cancelled 07:24. Use `j j Enter` to check the next Basel service. IR 36 departs at 07:31 from platform 12. Esc returns to that service. A double-click also opens a row.
 
 Press `,u`. Bern becomes Bern Wankdorf and platform 7 becomes 11. Check the alignment against adjacent trains. From IR 36 use `k Enter` for the full name, then Esc. At 540 logical pixels **Train** appears between Destination and Platform. From Bern, use `3 w` for Platform in the compact layout or `4 w` with Train visible. Try `yy` on either side of the resize. `s` sorts a sortable column. Try `:filter 07:21` for a missing departure and **Clear filter** to recover.
+
+## Long document
+
+The [handbook](../crates/sable-demo/examples/long-document.rs) has 480 lines and a row for each. Press `j v j j` to pick lines 2 to 4, then `,c` to comment on them. The field opens under line 4. Type and press `Ctrl+Enter`. The comment stays under the lines and the focus returns to line 4.
+
+Press `w Enter` to follow the link in line 4 to line 43, then `,g` to go back to the comment. Try `G`, `gg`, `/Zürich` and `n`. Only the rows near the view are drawn, so each should feel the same as `j`. Press `v`, move, press `,` and then Esc. The range is still there. Open a field, type, and scroll it out with the wheel. The text is there when you scroll back.
 
 ## Batch actions
 

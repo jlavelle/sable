@@ -200,6 +200,7 @@ impl TextVim {
         before: &Document,
         doc: &Document,
         store: &SharedRegisterStore,
+        long: bool,
     ) -> Option<()> {
         let caret = doc.remap(before, self.cursor.caret)?;
         let mut anchor = None;
@@ -209,10 +210,14 @@ impl TextVim {
             let new = mapped.min(caret)..mapped.max(caret) + 1;
             let left = before.blocks_for(old.clone());
             let right = doc.blocks_for(new.clone());
-            if before.slice(old) != doc.slice(new)
-                || left.len() != right.len()
-                || !left.iter().zip(right).all(|(a, b)| a.same_owner(b))
-            {
+            let same = if long {
+                doc.keeps_rows(before, left)
+            } else {
+                before.slice(old) == doc.slice(new)
+                    && left.len() == right.len()
+                    && left.iter().zip(right).all(|(a, b)| a.same_owner(b))
+            };
+            if !same {
                 return None;
             }
             anchor = Some(mapped);

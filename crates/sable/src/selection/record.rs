@@ -114,6 +114,7 @@ pub(super) struct Fragment {
     pane: PaneId,
     pub(super) area: Option<Rc<str>>,
     pub(super) region: Option<Rc<str>>,
+    pub(super) row: Option<Rc<str>>,
     pub(super) scroll: Option<ScrollHandle>,
     pub(super) continues: bool,
     pub(super) draggable: bool,
@@ -271,6 +272,7 @@ pub(crate) fn line_boxes(
         pane: PaneId::Main,
         area: None,
         region: None,
+        row: None,
         scroll: None,
         continues: false,
         draggable: false,
@@ -312,6 +314,7 @@ fn record_with(
                         pane: scope.pane,
                         area: scope.area.clone(),
                         region: None,
+                        row: None,
                         scroll: scope.scroll.clone(),
                         continues,
                         draggable,
@@ -347,11 +350,31 @@ impl TextBook {
     // The innermost named region supplies stable ownership across reflow.
     // Only tests can retrieve the text of the entire region.
     pub(crate) fn track_region(&self, container: Div, name: &str) -> Div {
+        let name: Rc<str> = name.into();
+        self.track(container, move |book, range| {
+            for part in &mut book.parts[range.clone()] {
+                part.region.get_or_insert_with(|| name.clone());
+            }
+            #[cfg(any(test, feature = "testkit"))]
+            book.regions.insert(name.to_string(), range);
+        })
+    }
+
+    /// Other rows can take the place of these while the text is read.
+    pub(crate) fn track_row(&self, container: Div, key: &str) -> Div {
+        let key: Rc<str> = key.into();
+        self.track(container, move |book, range| {
+            for part in &mut book.parts[range] {
+                part.row = Some(key.clone());
+            }
+        })
+    }
+
+    fn track(&self, container: Div, mark: impl Fn(&mut BookState, Range<usize>) + 'static) -> Div {
         let begin = self.clone();
         let end = self.clone();
         let start = Rc::new(std::cell::Cell::new(0));
         let read_start = start.clone();
-        let name: Rc<str> = name.into();
         container
             .child(
                 canvas(
@@ -364,11 +387,7 @@ impl TextBook {
             .on_children_prepainted(move |_, _, _| {
                 let mut book = end.0.borrow_mut();
                 let range = read_start.get()..book.parts.len();
-                for part in &mut book.parts[range.clone()] {
-                    part.region.get_or_insert_with(|| name.clone());
-                }
-                #[cfg(any(test, feature = "testkit"))]
-                book.regions.insert(name.to_string(), range);
+                mark(&mut book, range);
             })
     }
 

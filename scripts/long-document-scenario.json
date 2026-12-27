@@ -1,0 +1,9 @@
+[
+  {"name": "handbook", "expect": {"focus_in_viewport": true, "focused_id": "lines:row:1", "regions_in_view": ["title"], "targets_in_view": ["lines:row:1", "lines:row:2"], "app": {"count": 0}}},
+  {"name": "range", "keys": "j v j j", "expect": {"focus_in_viewport": true, "focused_id": "lines:row:4", "targets_in_view": ["lines:row:4"], "app": {"count": 0}}},
+  {"name": "comment", "keys": ", c shift-w h o space h a s space t h e space k e y ?", "expect": {"focused_id": "comment:4", "mode_badge": "INSERT", "targets_in_view": ["comment:4", "save:4", "cancel:4"]}},
+  {"name": "saved", "keys": "ctrl-enter", "expect": {"focus_in_viewport": true, "focused_id": "lines:row:4", "targets_exclude": ["save:4"], "app": {"count": 1, "draft": ""}}},
+  {"name": "link", "keys": "w enter", "expect": {"focus_in_viewport": true, "focused_id": "lines:row:43", "targets_in_view": ["lines:row:43"], "targets_exclude": ["lines:row:1"]}},
+  {"name": "end", "keys": "shift-g", "expect": {"focus_in_viewport": true, "focused_id": "lines:row:480"}},
+  {"name": "back", "keys": ", g", "expect": {"focus_in_viewport": true, "focused_id": "lines:row:4", "app": {"count": 1}}}
+]

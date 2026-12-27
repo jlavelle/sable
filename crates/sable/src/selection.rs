@@ -3,6 +3,7 @@
 use super::*;
 use gpui::{Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas};
 use sable_core::core::Rect2D;
+use std::{cell::RefCell, ops::Range};
 
 #[path = "selection/document.rs"]
 mod document;
@@ -12,6 +13,7 @@ mod engine;
 mod hold;
 #[path = "selection/record.rs"]
 mod record;
+use crate::row_window::{RowWindow, TextRows};
 use document::{Document, distance};
 use engine::TextVim;
 pub(crate) use hold::ZoomHold;
@@ -31,6 +33,10 @@ pub(super) struct Reading {
     // Extending into a live log pauses it, which can relabel the text around
     // it before the reader has seen the selection.
     settling: bool,
+    /// Keys to handle once the rows for the first one are laid out.
+    waiting: Vec<KeyDownEvent>,
+    /// The selection holds rows of a long table that are not laid out.
+    leaves_out: bool,
     pending_g: bool,
     pub(super) help_open: bool,
     pub(super) hints: Option<HintSession<String>>,
@@ -51,6 +57,8 @@ impl Reading {
             column: None,
             edge: None,
             settling: false,
+            waiting: Vec::new(),
+            leaves_out: false,
             pending_g: false,
             help_open: false,
             hints: None,
@@ -81,6 +89,7 @@ impl Reading {
         let pane = self.pane.label();
         match self.vim.cursor().range().map(|r| r.len()) {
             Some(1) => format!("1 char · {pane}"),
+            Some(n) if self.leaves_out => format!("{n}+ chars · {pane}"),
             Some(n) => format!("{n} chars · {pane}"),
             None => pane.to_owned(),
         }
@@ -113,6 +122,24 @@ impl Reading {
             || std::mem::take(&mut self.help_open)
             || std::mem::take(&mut self.pending_g)
             || self.vim.clear(doc)
+    }
+
+    fn copies(&self, ks: &Keystroke, ch: Option<char>) -> bool {
+        let command = ks.modifiers.control || ks.modifiers.platform;
+        self.hints.is_none() && (ch == Some('y') || command && ks.key == "c")
+    }
+
+    /// The ends of the text that a key goes to.
+    fn ends(&self, ks: &Keystroke, ch: Option<char>) -> &'static [TextRows] {
+        let command = ks.modifiers.control || ks.modifiers.platform;
+        match ch {
+            _ if self.hints.is_some() => &[],
+            _ if command && ks.key == "a" => &[TextRows::First, TextRows::Last],
+            _ if command => &[],
+            Some('G') => &[TextRows::Last],
+            Some('g') if self.pending_g => &[TextRows::First],
+            _ => &[],
+        }
     }
 
     fn key(&mut self, doc: &Document, ks: &Keystroke, ch: Option<char>, viewport: Rect2D) {
@@ -222,6 +249,27 @@ pub(super) struct Drag {
 }
 
 impl<A: ModalApp> ModalShell<A> {
+    /// The long tables in a text, whose rows away from the view have none.
+    fn long_tables(&self, doc: &Document) -> HashMap<Rc<str>, Rc<RefCell<RowWindow>>> {
+        let areas: HashSet<_> = (doc.blocks.iter())
+            .filter_map(|block| block.area.clone())
+            .collect();
+        areas
+            .into_iter()
+            .filter_map(|area| {
+                let window = &self.logs.get(&format!("clip:table:{area}"))?.window;
+                window.borrow().is_partial().then(|| (area, window.clone()))
+            })
+            .collect()
+    }
+
+    fn leaves_out(&self, doc: &Document, cells: Range<usize>) -> bool {
+        self.long_tables(doc).iter().any(|(area, window)| {
+            doc.rows_in(area, &cells)
+                .is_some_and(|(first, last)| window.borrow().leaves_out(first, last))
+        })
+    }
+
     fn reading_pane(&self) -> PaneId {
         if self.active_pane == PaneId::Toolbar {
             PaneId::Main
@@ -230,7 +278,7 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
-    pub(super) fn exit_text(&mut self) {
+    pub(super) fn exit_text(&mut self, cx: &App) {
         self.text_drag = None;
         if let Some(read) = self.reading.take()
             && self
@@ -239,7 +287,7 @@ impl<A: ModalApp> ModalShell<A> {
                 .any(|c| c.id.as_str() == read.saved.target_id)
         {
             self.restore_focus(read.saved);
-            self.reveal_focused_in_scroll();
+            self.reveal_focused_in_scroll(cx);
         }
     }
 
@@ -303,33 +351,86 @@ impl<A: ModalApp> ModalShell<A> {
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> HashSet<Rc<str>> {
+    ) -> HashMap<Rc<str>, Vec<TextRows>> {
         let Some(read) = &self.reading else {
-            return HashSet::new();
+            return HashMap::new();
         };
         let before = self.bounds_book.text.document(read.pane);
         let cursor = read.vim.cursor();
-        let mut areas = HashSet::new();
+        let mut areas: HashMap<Rc<str>, Vec<TextRows>> = HashMap::new();
         if cursor.matches(&before) {
             let range = cursor.range().unwrap_or(cursor.caret..cursor.caret + 1);
-            areas.extend(
-                before
-                    .blocks_for(range)
-                    .iter()
-                    .filter_map(|b| b.area.clone()),
+            for area in before
+                .blocks_for(range.clone())
+                .iter()
+                .filter_map(|b| b.area.clone())
+            {
+                areas.entry(area).or_default();
+            }
+            let place = |at: usize| {
+                let cell = before.cells[at];
+                (
+                    before.blocks[cell.block].area.clone(),
+                    cell.rect.y..cell.rect.bottom(),
+                )
+            };
+            let (caret, y) = place(cursor.caret);
+            let mut rows = vec![(caret, TextRows::Around(y))];
+            rows.extend(
+                cursor
+                    .anchor
+                    .map(|at| (place(at).0, TextRows::At(place(at).1))),
             );
+            if let Some(key) = read.waiting.first() {
+                let (ks, ch) = (&key.keystroke, Self::printable_char(&key.keystroke));
+                let copies = read.copies(ks, ch);
+                for (area, _) in self.long_tables(&before) {
+                    let ends = read.ends(ks, ch).iter().cloned();
+                    rows.extend(ends.map(|row| (Some(area.clone()), row)));
+                    if copies {
+                        let (first, last) = (place(range.start), place(range.end - 1));
+                        let ours = |of: &Option<Rc<str>>| of.as_ref() == Some(&area);
+                        let start = if ours(&first.0) {
+                            first.1.start
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                        let end = if ours(&last.0) {
+                            last.1.end
+                        } else {
+                            f32::INFINITY
+                        };
+                        rows.push((Some(area), TextRows::Between(start..end)));
+                    }
+                }
+            }
+            for (area, row) in rows {
+                if let Some(area) = area {
+                    areas.entry(area).or_default().push(row);
+                }
+            }
         }
         let viewport = self.bounds_book.viewport();
         let resized = logical(window.viewport_size().width).max(1.) != viewport.w
             || logical(window.viewport_size().height).max(1.) != viewport.h
             || self.display_scale != window.scale_factor();
+        // A key can arrive between this frame and the deferred call. It waits
+        // for the rows of the next one.
+        let waited = !read.waiting.is_empty();
         let weak = cx.entity().downgrade();
         window.defer(cx, move |_, cx| {
             let _ = weak.update(cx, |shell, cx| {
+                let Some(pane) = shell.reading.as_ref().map(|read| read.pane) else {
+                    return;
+                };
+                let doc = shell.bounds_book.text.document(pane);
+                let tables = shell.long_tables(&doc);
+                let long = !tables.is_empty();
+                // Drawing other rows of a long table is no change of its text.
+                let only_scrolled = long && tables.values().all(|table| table.borrow().steady);
                 let Some(read) = shell.reading.as_mut() else {
                     return;
                 };
-                let doc = shell.bounds_book.text.document(read.pane);
                 if !shell.overlays.is_empty() || !shell.mode.is_quiescent() {
                     shell.reading = None;
                     shell.text_drag = None;
@@ -343,7 +444,7 @@ impl<A: ModalApp> ModalShell<A> {
                     || (changed
                         && read
                             .vim
-                            .remap(&before, &doc, &shell.register_store)
+                            .remap(&before, &doc, &shell.register_store, long)
                             .or_else(|| {
                                 settling.then(|| {
                                     read.vim.reselect(&before, &doc, &shell.register_store)
@@ -351,15 +452,48 @@ impl<A: ModalApp> ModalShell<A> {
                             })
                             .is_none())
                 {
-                    shell.exit_text();
+                    shell.exit_text(cx);
                     shell.set_status("Text changed · Ctrl+t to start again".into());
                     cx.notify();
                     return;
                 }
-                if changed {
+                let cursor = read.vim.cursor();
+                // A long table draws other rows as it scrolls, so the place
+                // where a drag began gets another number.
+                if changed
+                    && let Some(mut drag) = shell.text_drag.take()
+                    && long
+                    && !resized
+                    && let Some(start) = cursor
+                        .anchor
+                        .map(|anchor| anchor + usize::from(cursor.caret < anchor))
+                        .or_else(|| doc.remap(&before, drag.boundary))
+                {
+                    drag.boundary = start;
+                    shell.text_drag = Some(drag);
+                }
+                if changed && shell.text_drag.is_none() {
                     read.column = None;
-                    shell.text_drag = None;
-                    Self::reveal_clipped_caret(&doc, read.vim.cursor().caret);
+                    if resized || !only_scrolled {
+                        Self::reveal_clipped_caret(&doc, read.vim.cursor().caret);
+                    }
+                    cx.notify();
+                }
+                let cells = read.vim.cursor().range();
+                if waited && !read.waiting.is_empty() {
+                    let key = read.waiting.remove(0);
+                    let waiting = std::mem::take(&mut read.waiting);
+                    shell.press_text_key(&key, &doc, cx);
+                    for key in waiting {
+                        shell.handle_text_key(&key, cx);
+                    }
+                    return;
+                }
+                let leaves_out = cells.is_some_and(|cells| shell.leaves_out(&doc, cells));
+                let Some(read) = shell.reading.as_mut() else {
+                    return;
+                };
+                if std::mem::replace(&mut read.leaves_out, leaves_out) != leaves_out {
                     cx.notify();
                 }
                 let edge = doc
@@ -416,6 +550,48 @@ impl<A: ModalApp> ModalShell<A> {
         doc.visible(i).or_else(|| doc.reading_area(i))
     }
 
+    fn press_text_key(&mut self, event: &KeyDownEvent, doc: &Document, cx: &mut Context<Self>) {
+        cx.notify();
+        let viewport = self.bounds_book.viewport();
+        let Some(read) = self.reading.as_mut() else {
+            return;
+        };
+        let (ks, ch) = (&event.keystroke, Self::printable_char(&event.keystroke));
+        if read.copies(ks, ch) {
+            read.pending_g = false;
+            read.help_open = false;
+            read.column = None;
+            let status = if let Some(value) = read.vim.yank(doc) {
+                cx.write_to_clipboard(ClipboardItem::new_string(value));
+                Self::reveal_caret(doc, read.vim.cursor().caret);
+                "Copied text · Esc exit · v select"
+            } else {
+                "Nothing to copy"
+            };
+            self.set_status(status.into());
+            return;
+        }
+        let previous = read.vim.cursor().caret;
+        read.key(doc, ks, ch, viewport);
+        if read.vim.cursor().caret != previous {
+            read.settling = true;
+            Self::reveal_caret(doc, read.vim.cursor().caret);
+        }
+    }
+
+    /// Whether a key needs the text of rows that are not laid out.
+    fn waits_for_rows(&self, event: &KeyDownEvent, doc: &Document) -> bool {
+        let Some(read) = &self.reading else {
+            return false;
+        };
+        let (ks, ch) = (&event.keystroke, Self::printable_char(&event.keystroke));
+        if read.copies(ks, ch) {
+            let cells = read.vim.cursor().range();
+            return cells.is_some_and(|cells| self.leaves_out(doc, cells));
+        }
+        !read.ends(ks, ch).is_empty() && !self.long_tables(doc).is_empty()
+    }
+
     pub(super) fn handle_text_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let ks = &event.keystroke;
         let raw = ks.key.as_str();
@@ -430,11 +606,11 @@ impl<A: ModalApp> ModalShell<A> {
             let doc = self.bounds_book.text.document(read.pane);
             let mut status = "";
             if !read.vim.cursor().matches(&doc) {
-                self.exit_text();
+                self.exit_text(cx);
                 status = "Text changed · Ctrl+t to start again";
             } else if toggle || raw == "escape" {
                 if toggle || !read.dismiss_one(&doc) {
-                    self.exit_text();
+                    self.exit_text(cx);
                 }
             } else if read.edge.is_some()
                 && read.hints.is_none()
@@ -443,38 +619,23 @@ impl<A: ModalApp> ModalShell<A> {
             {
                 read.pending_g = false;
                 Self::reveal_caret(&doc, read.vim.cursor().caret);
-            } else if read.hints.is_none()
-                && (ch == Some('y')
-                    || (raw == "c" && (ks.modifiers.control || ks.modifiers.platform)))
-            {
-                read.pending_g = false;
-                read.help_open = false;
-                read.column = None;
-                if let Some(value) = read.vim.yank(&doc) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(value));
-                    Self::reveal_caret(&doc, read.vim.cursor().caret);
-                    status = "Copied text · Esc exit · v select";
-                } else {
-                    status = "Nothing to copy";
+            } else if !read.waiting.is_empty() {
+                read.waiting.push(event.clone());
+            } else if self.waits_for_rows(event, &doc) {
+                if let Some(read) = &mut self.reading {
+                    read.waiting = vec![event.clone()];
                 }
             } else {
-                let previous = read.vim.cursor().caret;
-                read.key(&doc, ks, ch, self.bounds_book.viewport());
-                if read.vim.cursor().caret != previous {
-                    read.settling = true;
-                    Self::reveal_caret(&doc, read.vim.cursor().caret);
-                }
+                self.set_status(String::new());
+                self.press_text_key(event, &doc, cx);
+                return true;
             }
             self.set_status(status.into());
             cx.notify();
             return true;
         }
         if !self.normal_hints_available()
-            || !(toggle
-                || (ch == Some('v')
-                    && !self
-                        .focused_control()
-                        .is_some_and(|c| matches!(c.kind, TargetKind::CollectionRow { .. }))))
+            || !(toggle || (ch == Some('v') && self.focused_row().is_none()))
         {
             return false;
         }
@@ -566,7 +727,7 @@ impl<A: ModalApp> ModalShell<A> {
             .as_ref()
             .is_some_and(|r| !r.vim.cursor().matches(&doc))
         {
-            self.exit_text();
+            self.exit_text(cx);
             self.set_status("Text changed · Ctrl+t to start again".into());
             cx.notify();
             return;
@@ -607,7 +768,7 @@ impl<A: ModalApp> ModalShell<A> {
                 if inside(pane.region_target_id()) && control.is_none() {
                     read.dismiss_one(&doc);
                 } else {
-                    self.exit_text();
+                    self.exit_text(cx);
                     again = control;
                 }
                 self.set_status(

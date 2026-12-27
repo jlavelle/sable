@@ -78,6 +78,11 @@ examples = {
         ("change", "Track the platform", "Bern becomes Bern Wankdorf. Its platform changes from 7 to 11 in the same column."),
         ("platform", "Check the service", "The 07:31 IR 36 leaves from platform 12. Close to return to the same row."),
     ]),
+    "long-document": ("Can I comment on three lines of a long handbook?", [
+        ("range", "Pick the lines", "Lines 2 to 4 are proposed. The gutter shows what the range would mark."),
+        ("comment", "Write under them", "The field opens under line 4 and names the lines it is about."),
+        ("link", "Follow a link", "The link in line 4 leads to line 43. The scroll bar shows how far that is."),
+    ]),
     "batch-actions": ("Which marked reports will reach the Bags desk?", [
         ("review", "Check the recipients", "Both backpacks are included. The marked bike keys are outside this filter."),
         ("partial", "Find the failure", "Report #185 reached Bags. Only #184 needs a retry."),

@@ -21,6 +21,7 @@ case "$name" in
   screen-composition) title="Composition" ;;
   adaptive-commands) title="Commands" ;;
   scannable-rows) title="Rows" ;;
+  long-document) title="Handbook" ;;
   batch-actions) title="Batch" ;;
   live-reading) title="Live log" ;;
   *) title=${name//-/ }; title=${title^} ;;

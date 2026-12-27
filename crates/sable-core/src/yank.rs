@@ -1,8 +1,8 @@
 //! Canonical yank payloads, `ControlId`, `SableTone`, and the `ModalItem` compile-time contract.
 
-use std::{fmt::Display, hash::Hash};
+use std::{fmt::Display, hash::Hash, sync::Arc};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub enum SableTone {
@@ -86,6 +86,11 @@ impl YankPayload {
         }
     }
 
+    /// A line without text, which a row of a document can be.
+    pub fn is_blank_line(&self) -> bool {
+        matches!(self, Self::Line(text) if text.trim().is_empty())
+    }
+
     pub fn is_non_empty(&self) -> bool {
         !self.as_clipboard_text().trim().is_empty()
     }
@@ -98,12 +103,18 @@ impl YankPayload {
 }
 
 /// Stable identifier for a rendered modal control target.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-pub struct ControlId(String);
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ControlId(Arc<str>);
+
+impl Serialize for ControlId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
 
 impl ControlId {
     pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
+        Self(id.into().into())
     }
 
     pub fn as_str(&self) -> &str {

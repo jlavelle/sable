@@ -41,23 +41,20 @@ impl ModalApp for Feed {
         match msg {
             Msg::Open => {
                 self.draft = Some(self.limit);
-                ctx.open_modal(id, CustomModalSpec::live(
-                    "Show updates", Msg::Cancel, Self::options), "recent");
+                ctx.open_modal(id, CustomModalSpec::live("Updates", Msg::Cancel, Self::options), "recent");
             }
             Msg::Arrived => self.count += 1,
             Msg::Limit => self.draft = self.draft.map(|v| !v),
-            Msg::Apply => {
-                if let Some(v) = self.draft.take() {
-                    self.limit = v;
-                    ctx.close_overlay(id);
-                }
-            }
+            Msg::Apply => if let Some(v) = self.draft.take() {
+                self.limit = v;
+                ctx.close_overlay(id);
+            },
             Msg::Cancel => self.draft = None,
         }
     }
 }
 ```
 
-A tall body scrolls with focus. To keep buttons in view, put a [scroll area](layout.md) or `limited_height` table above them in `fill_stack`. Give it its own ID.
+A tall body scrolls with focus. To keep buttons in view, put a [scroll area](layout.md) or `limited_height` table above them in `fill_stack`, with its own ID.
 
-`open_modal` focuses the given control. Esc, `dismiss_button` and `h.click_target("custom:close")` pop before `on_dismiss`. `ctx.close_overlay(id)` skips `on_dismiss`. An active [editor](editing.md) commits first. Dismissal beats a validation redirect. Other buttons wait for the correction.
+Put the row key in the dialog’s messages. `current_row` can change. `open_modal` focuses the given control. Esc, `dismiss_button` and `h.click_target("custom:close")` pop before `on_dismiss`. `ctx.close_overlay(id)` skips `on_dismiss`. An active [editor](editing.md) commits first. Dismissal beats a validation redirect. Other buttons wait for the correction.

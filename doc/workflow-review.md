@@ -92,7 +92,7 @@ In [Advanced search](../scripts/list-detail-search-scenario.json), correct the f
 
 Type an invalid value in a dialog and click Close, Cancel or the backdrop. Then try it with Esc. A field that redirects from its own commit once made the form impossible to abandon. Close also ignored the first click of any edit, because leaving Vim changed its label to “Close (Esc)” between press and release. [Form tests](../crates/sable/tests/form_entry.rs) cover both sides of the 380-pixel label change.
 
-Type a sentence in a dialog while a worker closes it. The rest once ran as commands on the page behind, where Enter pressed Send. Check that nothing happens until a pause, and that a click works at once. Repeat with an `F8` note open in front, which should keep every letter. The first guard ate the note instead.
+Type a sentence in a dialog while a worker closes it. The rest once ran as commands on the page behind, where Enter pressed Send. Check that nothing happens until Esc, and that a click works at once. Repeat with an `F8` note open in front, which should keep every letter. The first guard ate the note instead.
 
 Open a note with its shortcut and type straight away. In the demo app’s Rapid Review, the field opened in Vim Normal, so “keys are” left it and rated three pull requests. Then click Approve while the note is open. Closing its pane once swallowed the click.
 

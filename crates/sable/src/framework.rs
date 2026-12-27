@@ -43,6 +43,7 @@ use crate::{
         SableBadge, SableButton, SableCluster, SableCode, SableField, SableGrid, SableMeter,
         SableSparkline, SableStatus, SableSwitch,
     },
+    row_window::{Child, TextRows, View},
     scroll_bar::ScrollBar,
     target::{
         BoundsBook, TargetKind, probe_clip_only, probe_clipped_target, probe_pane, probe_scroll,
@@ -255,6 +256,9 @@ pub struct TableOptions {
     /// Draw a list, without column titles or stripes. Keep the table's name in
     /// the text above it. `:sort` still works.
     pub list: bool,
+    /// Leave out the line under the rows with the position and the marks. The
+    /// bottom bar then describes an open range or filter.
+    pub hide_position: bool,
 }
 
 /// Persistent marks partitioned by the current table projection. A proposed
@@ -268,20 +272,32 @@ pub struct TableSelection {
 }
 
 impl TableSelection {
-    pub(crate) fn project(marks: &SelectionSet, rows: &[(String, YankPayload)]) -> Self {
+    pub(crate) fn project(marks: &SelectionSet, rows: &[String]) -> Self {
         if marks.is_empty() {
             return Self::default();
         }
         let mut remaining: HashSet<&String> = marks.iter().collect();
         let matching = rows
             .iter()
-            .filter(|(id, _)| remaining.remove(id))
-            .map(|(id, _)| id.clone())
+            .filter(|id| remaining.remove(id))
+            .cloned()
             .collect();
         let mut hidden: Vec<_> = remaining.into_iter().cloned().collect();
         hidden.sort();
         Self { matching, hidden }
     }
+}
+
+/// Draws a row of [UiFrame::list_with].
+type RowView<'a, T, Msg> = &'a mut dyn FnMut(&T, &mut UiFrame<'_, Msg>) -> SableElement;
+
+/// Whether the ID of a control holds the key of a row as a word of its own.
+pub(crate) fn names_row(id: &str, key: &str) -> bool {
+    let joins = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    !key.is_empty()
+        && id.match_indices(key).any(|(at, _)| {
+            !joins(id[..at].chars().next_back()) && !joins(id[at + key.len()..].chars().next())
+        })
 }
 
 fn group_heading(name: &str, count: usize, colors: &crate::theme::ThemeColors) -> gpui::Div {
@@ -470,7 +486,7 @@ impl Display for FrameError {
             ),
             Self::EmptyYankPayload(id) => write!(
                 f,
-                "[FRAME-EMPTY-YANK] control `{id}` declared empty YankPayload — return non-empty text or use action_button(..., None, ...)"
+                "[FRAME-EMPTY-YANK] control `{id}` declared empty YankPayload — return non-empty text or use action_button(..., None, ...). A row of list_with can be an empty line: YankPayload::line(\"\")"
             ),
         }
     }
@@ -1210,8 +1226,8 @@ impl SableElement {
 pub struct RegisteredControl<Msg> {
     pub id: ControlId,
     pub pane: PaneId,
-    pub region: String,
-    pub scroll_clip: Option<String>,
+    pub region: Rc<str>,
+    pub scroll_clip: Option<Rc<str>>,
     pub label: String,
     pub search_haystack: String,
     pub yank: YankSpec,
@@ -1232,11 +1248,23 @@ pub struct RegisteredControl<Msg> {
     pub(crate) submits: bool,
     pub(crate) marks: FieldMarks,
     /// Where the ring can stand inside a row, in reading order.
-    pub(crate) parts: Rc<[RowPart]>,
+    pub(crate) parts: Option<Rc<[RowPart]>>,
     /// The key and title of each column that the table can be sorted by.
-    pub(crate) sortable: Rc<[(&'static str, &'static str)]>,
+    pub(crate) sortable: Option<Rc<[(&'static str, &'static str)]>>,
     /// The paragraph that holds this link.
     pub(crate) paragraph: Option<Rc<str>>,
+    /// The list row that this control stands in.
+    pub(crate) inside: Option<RowHome>,
+    /// A row of [UiFrame::list_with].
+    pub(crate) is_document_row: bool,
+    /// A row away from the view is not laid out.
+    pub(crate) drawn: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct RowHome {
+    pub(crate) table: &'static str,
+    pub(crate) row: Rc<str>,
 }
 
 /// What an app says about a field's current value.
@@ -1250,7 +1278,7 @@ impl<Msg> RegisteredControl<Msg> {
     pub(crate) fn blank(
         id: ControlId,
         pane: PaneId,
-        region: String,
+        region: Rc<str>,
         label: String,
         search_haystack: String,
         yank: YankSpec,
@@ -1279,9 +1307,12 @@ impl<Msg> RegisteredControl<Msg> {
             opens_picker: false,
             submits: false,
             marks: FieldMarks::default(),
-            parts: Rc::default(),
-            sortable: Rc::default(),
+            parts: None,
+            sortable: None,
             paragraph: None,
+            inside: None,
+            is_document_row: false,
+            drawn: true,
         }
     }
 
@@ -1290,7 +1321,21 @@ impl<Msg> RegisteredControl<Msg> {
     }
 
     pub(crate) fn first_part(&self) -> RowPart {
-        self.parts.first().copied().unwrap_or_default()
+        self.parts().first().copied().unwrap_or_default()
+    }
+
+    /// The table whose row this is, or is in.
+    pub(crate) fn row_table(&self) -> Option<&'static str> {
+        let own = self.table_id.filter(|_| self.table_row_key.is_some());
+        own.or(self.inside.as_ref().map(|row| row.table))
+    }
+
+    pub(crate) fn parts(&self) -> &[RowPart] {
+        self.parts.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn sortable(&self) -> &[(&'static str, &'static str)] {
+        self.sortable.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn cell_yank(&self, part: RowPart) -> Option<&String> {
@@ -1299,7 +1344,7 @@ impl<Msg> RegisteredControl<Msg> {
 
     pub(crate) fn cell_index(&self, part: RowPart) -> Option<usize> {
         let column = part.column()?;
-        let mut columns = self.parts.iter().filter_map(|p| p.column());
+        let mut columns = self.parts().iter().filter_map(|p| p.column());
         columns.position(|c| c == column)
     }
 
@@ -1308,11 +1353,12 @@ impl<Msg> RegisteredControl<Msg> {
             TargetKind::TableAction { table } | TargetKind::TableFilterReset { table } => {
                 Some(table)
             }
-            _ => self.table_id,
+            _ => self.table_id.or(self.inside.as_ref().map(|row| row.table)),
         }
     }
 
-    // Editors and literal copy commands preserve whitespace.
+    // Editors and literal copy commands preserve whitespace. A document can
+    // have empty lines.
     // All other data controls still need a non-blank representation.
     pub(crate) fn invalid_yank(&self) -> bool {
         self.yank.as_payload().is_some_and(|p| {
@@ -1322,6 +1368,7 @@ impl<Msg> RegisteredControl<Msg> {
                     (TargetKind::VimField { .. }, YankPayload::Inline(_))
                 )
                 && !p.is_non_empty()
+                && !(self.is_document_row && p.is_blank_line())
         })
     }
 }
@@ -1382,11 +1429,19 @@ pub struct ShellRenderEnv<'a, Msg> {
     pub table_filters: &'a HashMap<&'static str, String>,
     pub current_rows: &'a HashMap<&'static str, String>,
     pub empty_filter_escape: Option<&'static str>,
+    pub(crate) refiltered: Option<&'static str>,
+    /// Controls that wait for the focus.
+    pub(crate) wanted: Vec<String>,
+    /// Where a search started. Its row stays drawn to go back to.
+    pub(crate) search_origin: Option<String>,
+    /// Register the controls of every row, also of those that aren't drawn.
+    pub(crate) registers_all: bool,
     pub table_scrolls: &'a mut HashMap<&'static str, ScrollHandle>,
     pub content_scrolls: &'a mut HashMap<String, ScrollHandle>,
     pub vim_fields: &'a HashMap<String, Entity<VimInputState>>,
     pub cell_editor: Entity<VimInputState>,
     pub visual_ids: HashSet<String>,
+    pub open_range: Option<(&'static str, &'a [String])>,
     pub unnamed_register: String,
     pub app_cx: &'a App,
 }
@@ -1521,18 +1576,18 @@ pub struct UiFrame<'a, Msg: Clone + 'static> {
     pub(crate) command_bars: Vec<CommandBar<Msg>>,
     active_pane: PaneId,
     observed_width: std::cell::Cell<Option<f32>>,
-    active_region: String,
+    active_region: Rc<str>,
     pub(crate) active_clip: Option<String>,
-    pub(crate) tables_below: Option<&'a HashMap<&'static str, Vec<(String, YankPayload)>>>,
+    pub(crate) tables_below: Option<&'a HashMap<&'static str, Rc<[String]>>>,
     pub(crate) feedback_active_layer: bool,
-    seen_ids: HashSet<String>,
+    seen_ids: HashSet<ControlId>,
     controls: &'a mut Vec<RegisteredControl<Msg>>,
     frame_errors: &'a mut Vec<FrameError>,
     env: Option<ShellRenderEnv<'a, Msg>>,
     // Reading hides the painted focus ring, while app views still need the
     // same semantic focus to derive previews and the current data item.
     pub(crate) logs: Option<&'a mut HashMap<String, LogState>>,
-    pub(crate) reading_areas: HashSet<Rc<str>>,
+    pub(crate) reading_areas: HashMap<Rc<str>, Vec<TextRows>>,
     // Only a custom overlay frame receives the model. Keep type erasure
     // inside the shell, as for subscriptions. Authors render against &A.
     pub(crate) modal_app: Option<&'a dyn Any>,
@@ -1544,7 +1599,7 @@ pub struct UiFrame<'a, Msg: Clone + 'static> {
     pub(crate) requested_tables: &'a mut Vec<&'static str>,
     pub(crate) requested_content_scrolls: Option<&'a mut Vec<String>>,
     requested_content_scroll_entries: Option<&'a mut Vec<MountedScroll>>,
-    pub(crate) table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
+    pub(crate) table_row_order: &'a mut HashMap<&'static str, Rc<[String]>>,
     table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
 }
 
@@ -1557,7 +1612,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         requested_vim_fields: &'a mut Vec<(String, String, bool)>,
         requested_tables: &'a mut Vec<&'static str>,
         requested_content_scrolls: &'a mut Vec<String>,
-        table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
+        table_row_order: &'a mut HashMap<&'static str, Rc<[String]>>,
         table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
     ) -> Self {
         Self {
@@ -1565,7 +1620,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             command_bars: Vec::new(),
             window: None,
             observed_width: Default::default(),
-            active_region: pane.region_target_id().to_owned(),
+            active_region: pane.region_target_id().into(),
             active_clip: None,
             tables_below: None,
             feedback_active_layer: true,
@@ -1575,7 +1630,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             viewport: Rect2D::new(0., 0., 1240., 800.),
             env: None,
             logs: None,
-            reading_areas: HashSet::new(),
+            reading_areas: HashMap::new(),
             modal_app: None,
             parked_focus: None,
             next_focus: None,
@@ -1598,7 +1653,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         requested_vim_fields: &'a mut Vec<(String, String, bool)>,
         requested_tables: &'a mut Vec<&'static str>,
         requested_content_scroll_entries: &'a mut Vec<MountedScroll>,
-        table_row_order: &'a mut HashMap<&'static str, Vec<(String, YankPayload)>>,
+        table_row_order: &'a mut HashMap<&'static str, Rc<[String]>>,
         table_yank_hooks: &'a mut HashMap<&'static str, YankSelectionHook>,
         env: ShellRenderEnv<'a, Msg>,
     ) -> Self {
@@ -1607,7 +1662,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             command_bars: Vec::new(),
             window: None,
             observed_width: Default::default(),
-            active_region: pane.region_target_id().to_owned(),
+            active_region: pane.region_target_id().into(),
             active_clip: None,
             tables_below: None,
             feedback_active_layer: true,
@@ -1617,7 +1672,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             viewport: env.bounds_book.viewport(),
             env: Some(env),
             logs: None,
-            reading_areas: HashSet::new(),
+            reading_areas: HashMap::new(),
             modal_app: None,
             parked_focus: None,
             next_focus: None,
@@ -1674,7 +1729,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         let prev_region = self.active_region.clone();
         let prev_clip = self.active_clip.clone();
         self.active_pane = pane;
-        self.active_region = pane.region_target_id().to_owned();
+        self.active_region = pane.region_target_id().into();
         self.active_clip = None;
         let last_width = self.observed_width.take();
         let el = f(self);
@@ -1740,7 +1795,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         name: &str,
         build: impl FnOnce(&mut Self) -> SableElement,
     ) -> SableElement {
-        let previous = std::mem::replace(&mut self.active_region, format!("column:{name}"));
+        let previous = std::mem::replace(&mut self.active_region, format!("column:{name}").into());
         let element = build(self);
         self.active_region = previous;
         element
@@ -1831,7 +1886,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             entries.push(MountedScroll {
                 id: id.clone(),
                 pane: self.active_pane,
-                region: self.active_region.clone(),
+                region: self.active_region.to_string(),
             });
         }
         let Some(env) = self.env.as_mut() else {
@@ -1887,6 +1942,22 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .p(px(1.));
         }
         SableElement::from_any(row.into_any_element())
+    }
+
+    /// What `/` looks for while it is typed, and what `n` and `N` look for
+    /// afterwards. A row that hides text can add this to its
+    /// [ModalItem::search_haystack] when [Self::search_matches] finds it in the
+    /// hidden text, so that the search stops at the row.
+    pub fn search_query(&self) -> Option<&str> {
+        let query = self.env.as_ref()?.search_query.trim();
+        (!query.is_empty()).then_some(query)
+    }
+
+    /// Whether a text contains [Self::search_query], by the rule for the
+    /// controls on the screen. Letters with gaps between them don't count.
+    pub fn search_matches(&self, text: &str) -> bool {
+        self.search_query()
+            .is_some_and(|query| SearchMatch::Contains.accepts(text, query))
     }
 
     /// Inside a table this names the part with the ring, such as
@@ -1972,7 +2043,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
 
     /// Number of rows remaining after filtering an already mounted table.
     pub fn table_row_count(&self, table_id: &str) -> Option<usize> {
-        self.table_row_order.get(table_id).map(Vec::len)
+        self.table_row_order.get(table_id).map(|rows| rows.len())
     }
 
     /// Can the user invoke Normal row commands here? Check after mounting
@@ -2001,7 +2072,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         focused.or_else(|| {
             let key = env.current_rows.get(table_id)?;
             let rows = self.table_row_order.get(table_id)?;
-            rows.iter().any(|(k, _)| k == key).then_some(key.as_str())
+            rows.contains(key).then_some(key.as_str())
         })
     }
 
@@ -2016,6 +2087,19 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .map(|marks| TableSelection::project(marks, order))
                 .unwrap_or_default(),
         )
+    }
+
+    /// The rows of an open range in view order, also those that aren't drawn,
+    /// to show what a command would act on. None without a range in this table.
+    /// Works before and after mounting the table.
+    pub fn open_range(&self, table_id: &str) -> Option<Vec<String>> {
+        let env = self.env.as_ref()?;
+        let (_, keys) = env.open_range.filter(|(table, _)| *table == table_id)?;
+        let Some(rows) = self.table_row_order.get(table_id) else {
+            return Some(keys.to_vec());
+        };
+        let chosen = rows.iter().filter(|key| env.visual_ids.contains(*key));
+        Some(chosen.cloned().collect()).filter(|keys: &Vec<_>| !keys.is_empty())
     }
 
     /// Total marks, including filtered-out keys. For actions on matching
@@ -2136,7 +2220,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .push(FrameError::EmptyYankPayload(ctrl.id.to_string()));
             return None;
         }
-        if !self.seen_ids.insert(ctrl.id.as_str().to_owned()) {
+        if !self.seen_ids.insert(ctrl.id.clone()) {
             self.frame_errors
                 .push(FrameError::DuplicateControlId(ctrl.id.to_string()));
             return None;
@@ -2164,7 +2248,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             yank,
             kind,
         );
-        ctrl.scroll_clip.clone_from(&self.active_clip);
+        ctrl.scroll_clip = self.active_clip.as_deref().map(Rc::from);
         ctrl.on_activate = on_activate;
         ctrl
     }
@@ -3283,7 +3367,14 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         tone: impl Fn(&T, TableRowState) -> Option<SableTone>,
         on_row_activate: impl Fn(&T) -> Msg + 'static,
     ) -> SableElement {
-        self.render_table(spec, rows, TableOptions::default(), tone, on_row_activate)
+        self.render_table(
+            spec,
+            rows,
+            TableOptions::default(),
+            tone,
+            None,
+            on_row_activate,
+        )
     }
 
     /// Use the same columns, row identities and shell behavior at either density.
@@ -3294,7 +3385,109 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         options: TableOptions,
         on_row_activate: impl Fn(&T) -> Msg + 'static,
     ) -> SableElement {
-        self.render_table(spec, rows, options, |_, _| None, on_row_activate)
+        self.render_table(spec, rows, options, |_, _| None, None, on_row_activate)
+    }
+
+    /// A list whose rows are drawn with `ui`, so that they can hold links,
+    /// buttons and fields. Only rows near the view are drawn, which suits a
+    /// long document with a row for each line. IDs inside a row need the key
+    /// of the row as a word of its own, such as `comment:7`. The columns of
+    /// `spec` name what `:sort` can order by, and are not drawn.
+    pub fn list_with<T: ModalItem>(
+        &mut self,
+        spec: &TableSpec<T, Msg>,
+        rows: &[T],
+        options: TableOptions,
+        row_view: impl FnMut(&T, &mut UiFrame<'_, Msg>) -> SableElement,
+        on_row_activate: impl Fn(&T) -> Msg + 'static,
+    ) -> SableElement {
+        if let Some(logs) = &mut self.logs
+            && let Some(state) = logs.get_mut(&format!("clip:table:{}", spec.id))
+        {
+            state.tail = None;
+        }
+        self.draw_list(spec, rows, options, row_view, on_row_activate)
+    }
+
+    fn draw_list<T: ModalItem>(
+        &mut self,
+        spec: &TableSpec<T, Msg>,
+        rows: &[T],
+        options: TableOptions,
+        mut row_view: impl FnMut(&T, &mut UiFrame<'_, Msg>) -> SableElement,
+        on_row_activate: impl Fn(&T) -> Msg + 'static,
+    ) -> SableElement {
+        let options = TableOptions {
+            list: true,
+            ..options
+        };
+        self.render_table(
+            spec,
+            rows,
+            options,
+            |_, _| None,
+            Some(&mut row_view),
+            on_row_activate,
+        )
+    }
+
+    /// The row that has the focus, itself or through a control inside it.
+    fn row_of(&self, stop: &str, table: &str, keys: &[String], parts: &[RowPart]) -> Option<usize> {
+        let logs = self.logs.as_deref();
+        let home = logs
+            .and_then(|logs| logs.get(&format!("clip:table:{table}")))
+            .and_then(|log| log.inside.get(stop));
+        if let Some(home) = home {
+            return keys.iter().position(|key| key == home);
+        }
+        let rest = stop.strip_prefix(table)?;
+        if let Some(own) = rest.strip_prefix(":row:") {
+            return keys.iter().position(|key| key == own);
+        }
+        rest.starts_with(':').then_some(())?;
+        keys.iter().position(|key| {
+            stop.contains(key.as_str())
+                && RowPart::find(parts, &format!("{table}:row:{key}"), stop).is_some()
+        })
+    }
+
+    fn plan_rows(
+        &mut self,
+        table: &'static str,
+        keys: &Rc<[String]>,
+        haystacks: &[String],
+        cursor: Option<usize>,
+        editing: Option<usize>,
+        holds_cursor: bool,
+    ) -> (Vec<Child>, Option<(usize, live_log::Inset)>) {
+        let (Some(env), Some(logs)) = (&mut self.env, &mut self.logs) else {
+            return ((0..keys.len()).map(Child::Row).collect(), None);
+        };
+        let mut keep = Vec::from_iter(editing);
+        if keys.len() > 1 {
+            let kept: Vec<_> = env.wanted.iter().chain(&env.search_origin).collect();
+            let wanted = |key: &String| kept.iter().any(|id| names_row(id, key));
+            keep.extend((0..keys.len()).filter(|row| wanted(&keys[*row])));
+        }
+        // The first layout can already need to reveal a noninitial row.
+        let handle = env.table_scrolls.entry(table).or_default().clone();
+        let state = logs.entry(format!("clip:table:{table}")).or_default();
+        let (plan, held) = state.plan_table(
+            keys.clone(),
+            haystacks.iter().map(String::len).collect(),
+            &View {
+                handle: &handle,
+                page: env.bounds_book.viewport().h,
+                cursor,
+                holds_cursor,
+                from_top: state.asks_for_top || env.refiltered == Some(table) && cursor.is_none(),
+                reading: self.reading_areas.get(table).map(Vec::as_slice),
+                keep,
+                keeps_place: state.tail.is_some(),
+                at_end: state.shows_end,
+            },
+        );
+        (plan.children, held)
     }
 
     fn render_table<T: ModalItem>(
@@ -3303,6 +3496,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         rows: &[T],
         options: TableOptions,
         tone: impl Fn(&T, TableRowState) -> Option<SableTone>,
+        mut row_view: Option<RowView<'_, T, Msg>>,
         on_row_activate: impl Fn(&T) -> Msg + 'static,
     ) -> SableElement {
         let table_id = spec.id;
@@ -3334,21 +3528,32 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
 
         let sort_arg = sort_state.as_ref().map(|s| (s.column.as_str(), s.dir));
         let view_indices = spec.view_indices(rows, &filter_q, sort_arg);
-        let visible_rows: Vec<T> = view_indices.iter().map(|&i| rows[i].clone()).collect();
-
-        // Record exact sorted + filtered view order for shell-side view-order SelectionSet yanks!
-        let ordered_yanks: Vec<(String, YankPayload)> = visible_rows
+        let visible_rows: Rc<[T]> = view_indices.iter().map(|&i| rows[i].clone()).collect();
+        let visible_keys: Rc<[String]> = visible_rows
             .iter()
-            .map(|r| (r.item_key().to_string(), r.yank_item()))
+            .map(|row| row.item_key().to_string())
             .collect();
-        self.table_row_order.insert(table_id, ordered_yanks);
-        let rows_for_yank = visible_rows.clone();
+        let haystacks: Vec<String> = visible_rows
+            .iter()
+            .map(ModalItem::search_haystack)
+            .collect();
+
+        self.table_row_order.insert(table_id, visible_keys.clone());
+        if let Some(logs) = &mut self.logs {
+            let state = logs.entry(clip_id.clone()).or_default();
+            state.hides_position = options.hide_position;
+        }
+        self.go_to_end(table_id, &visible_keys);
+        let (rows_for_yank, keys_for_yank) = (visible_rows.clone(), visible_keys.clone());
         self.table_yank_hooks.insert(
             table_id,
             Rc::new(move |keys: &[String]| {
+                let wanted: HashSet<&String> = keys.iter().collect();
                 let selected: Vec<&T> = rows_for_yank
                     .iter()
-                    .filter(|r| keys.iter().any(|k| k == &r.item_key().to_string()))
+                    .zip(&*keys_for_yank)
+                    .filter(|(_, key)| wanted.contains(key))
+                    .map(|(row, _)| row)
                     .collect();
                 (!selected.is_empty()).then(|| T::yank_selection(&selected))
             }),
@@ -3390,7 +3595,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 );
                 ctrl.table_id = Some(table_id);
                 ctrl.table_col_key = Some(col.key);
-                ctrl.sortable = sortable.clone();
+                ctrl.sortable = Some(sortable.clone());
                 let emitted = self.emit_control(ctrl).is_some();
                 header_cells.push(HeaderCell {
                     tid: emitted.then_some(col_tid),
@@ -3408,8 +3613,12 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             }
         }
 
-        let editors: Rc<[_]> = spec
-            .columns
+        let cells: &[TableColumn<T, Msg>] = if row_view.is_some() {
+            &[]
+        } else {
+            &spec.columns
+        };
+        let editors: Rc<[_]> = cells
             .iter()
             .filter_map(|c| c.inline_edit.as_ref().map(|e| (c.key, e.read, e.on_commit)))
             .collect();
@@ -3418,16 +3627,43 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             .then_some(RowPart::Check)
             .into_iter()
             .chain([RowPart::Whole])
-            .chain(spec.columns.iter().map(|column| RowPart::Cell(column.key)))
+            .chain(cells.iter().map(|column| RowPart::Cell(column.key)))
             .collect();
+        let editing_row = self
+            .env
+            .as_ref()
+            .and_then(|env| env.editing_cell.as_ref())
+            .filter(|(table, _)| *table == table_id)
+            .and_then(|(_, row)| visible_keys.iter().position(|key| key == row));
+        let focused_row = self
+            .env
+            .as_ref()
+            .and_then(|env| self.row_of(&env.focused_id, table_id, &visible_keys, &parts));
+        let (children, held) = self.plan_rows(
+            table_id,
+            &visible_keys,
+            &haystacks,
+            focused_row.or_else(|| {
+                let stop = self.parked_focus.or(self.next_focus)?;
+                self.row_of(stop, table_id, &visible_keys, &parts)
+            }),
+            editing_row,
+            row_view.is_some(),
+        );
 
         // Register ALL filter-visible rows logically (preserving off-screen /, n/N, V, G!)
         let on_act_rc: Rc<dyn Fn(&T) -> Msg> = Rc::new(on_row_activate);
-        for (idx, row) in visible_rows.iter().enumerate() {
-            let key = row.item_key().to_string();
-            let row_tid = format!("{table_id}:row:{key}");
-            let hay = row.search_haystack();
-            let cell_yanks: Vec<String> = spec.columns.iter().map(|c| (c.cell_yank)(row)).collect();
+        let mut drawn = children.iter().filter_map(Child::row).peekable();
+        let mut views = Vec::new();
+        let mut owners = HashMap::new();
+        let row_clip: Rc<str> = clip_id.as_str().into();
+        let registers_all = self.env.as_ref().is_some_and(|env| env.registers_all);
+        self.controls.reserve(visible_rows.len());
+        self.seen_ids.reserve(visible_rows.len());
+        for (idx, (row, hay)) in visible_rows.iter().zip(haystacks).enumerate() {
+            let key = visible_keys[idx].clone();
+            let row_id = ControlId::new([table_id, ":row:", &key].concat());
+            let cell_yanks: Vec<String> = cells.iter().map(|c| (c.cell_yank)(row)).collect();
             let cell_edits = (!editors.is_empty()).then(|| {
                 let (editors, row) = (editors.clone(), row.clone());
                 Rc::new(move |column: &str| {
@@ -3438,36 +3674,70 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                     Some((read(&row), commit))
                 }) as CellEdits<Msg>
             });
+            let is_drawn = drawn.next_if_eq(&idx).is_some();
+            // The table's hook can copy a row that is not drawn.
+            let yank = if is_drawn || row_view.is_none() {
+                YankSpec::payload(row.yank_item())
+            } else {
+                YankSpec::navigation_only()
+            };
             let mut ctrl = self.blank_control(
-                ControlId::new(row_tid),
+                row_id.clone(),
                 key.clone(),
                 hay,
-                YankSpec::payload(row.yank_item()),
+                yank,
                 TargetKind::CollectionRow { index: idx },
                 Some((on_act_rc)(row)),
             );
-            ctrl.scroll_clip = Some(clip_id.clone());
+            ctrl.scroll_clip = Some(row_clip.clone());
             ctrl.table_id = Some(table_id);
-            ctrl.table_row_key = Some(key);
-            ctrl.sortable = sortable.clone();
+            ctrl.table_row_key = Some(key.clone());
+            ctrl.sortable = Some(sortable.clone());
             ctrl.table_cell_yanks = cell_yanks;
             ctrl.cell_edits = cell_edits;
             ctrl.opens_on_double_click = options.open_on_double_click;
-            ctrl.parts = parts.clone();
+            ctrl.parts = Some(parts.clone());
+            ctrl.drawn = is_drawn;
+            ctrl.is_document_row = row_view.is_some();
             let _ = self.emit_control(ctrl);
+            if (is_drawn || registers_all)
+                && let Some(row_view) = &mut row_view
+            {
+                let clip = self.active_clip.replace(clip_id.clone());
+                let first = self.controls.len();
+                let view = row_view(row, self);
+                self.active_clip = clip;
+                let home = RowHome {
+                    table: table_id,
+                    row: row_id.as_str().into(),
+                };
+                let mut inside = Vec::new();
+                for control in &mut self.controls[first..] {
+                    control.inside.get_or_insert_with(|| home.clone());
+                    owners.insert(control.id.to_string(), key.clone());
+                    inside.push(control.id.to_string());
+                }
+                if is_drawn {
+                    views.push((view, Rc::<[String]>::from(inside)));
+                }
+            }
         }
-
+        let mut views = views.into_iter();
         let Some(env) = &mut self.env else {
             return SableElement::text(format!("Table {table_id} ({} rows)", visible_rows.len()));
         };
-        // The first layout can already need to reveal a noninitial row.
         let scroll_handle = env.table_scrolls.entry(table_id).or_default().clone();
+        let (heights, window_state) = match self.logs.as_deref_mut() {
+            Some(logs) => {
+                let state = logs.entry(clip_id.clone()).or_default();
+                state.inside = owners;
+                (state.headings.clone(), state.window.clone())
+            }
+            None => Default::default(),
+        };
 
+        let partial = window_state.borrow().is_partial();
         let colors = env.app_cx.theme().colors.clone();
-        let visible_keys: Vec<String> = visible_rows
-            .iter()
-            .map(|r| r.item_key().to_string())
-            .collect();
         let persisted_set: HashSet<String> = env
             .table_selections
             .get(table_id)
@@ -3575,29 +3845,34 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         }
 
         // 2. Build data rows with full-row focus ring, distinct UiVisual band & pixel-aligned columns
-        let mut row_elements = Vec::with_capacity(visible_rows.len());
-        let mut headings = Vec::with_capacity(visible_rows.len());
+        let mut row_elements = Vec::with_capacity(children.len());
         let groups: Vec<String> = spec
             .group
             .map(|name| visible_rows.iter().map(name).collect())
             .unwrap_or_default();
-        let editing_row = env
-            .editing_cell
-            .as_ref()
-            .filter(|(tid, _)| *tid == table_id)
-            .map(|(_, rk)| rk.clone());
+        let mut group_sizes: HashMap<&str, usize> = HashMap::new();
+        for (name, row) in groups.iter().zip(&*visible_rows) {
+            *group_sizes.entry(name).or_default() += usize::from((spec.counts)(row));
+        }
 
         let mut first_vis_idx: Option<usize> = None;
         let mut last_vis_idx: Option<usize> = None;
-        let mut focused_row_idx: Option<usize> = None;
+        let drawn: Vec<usize> = children.iter().filter_map(Child::row).collect();
 
-        for (row_idx, item) in visible_rows.iter().enumerate() {
-            let key = item.item_key().to_string();
+        let mut hold = None;
+        for child in &children {
+            let row_idx = match *child {
+                Child::Row(index) => index,
+                Child::Gap(height) => {
+                    row_elements.push(div().w_full().flex_shrink_0().h(px(height)));
+                    continue;
+                }
+            };
+            let item = &visible_rows[row_idx];
+            let key = visible_keys[row_idx].clone();
             let row_tid = format!("{table_id}:row:{key}");
-            let is_focused = env.focused_id == row_tid;
-            if is_focused {
-                focused_row_idx = Some(row_idx);
-            }
+            let is_focused = focused_row == Some(row_idx);
+            let (view, inside) = views.next().unzip();
             if env.bounds_book.is_visible(&row_tid) {
                 if first_vis_idx.is_none() {
                     first_vis_idx = Some(row_idx);
@@ -3613,8 +3888,9 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             let set_f = env.set_focus.clone();
             let activate = env.activate_shell_button.clone();
             let click_tid = row_tid.clone();
+            let (book, inside) = (env.bounds_book.clone(), inside.unwrap_or_default());
             // An editor is one line. Keep a taller row from collapsing under it.
-            let height = (editing_row.as_deref() == Some(key.as_str()))
+            let height = (editing_row == Some(row_idx))
                 .then(|| env.bounds_book.get(&row_tid))
                 .flatten()
                 .map_or(0., |row| row.h);
@@ -3630,6 +3906,11 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .items_center()
                 .gap(px(gap))
                 .on_click(move |event, _, cx| {
+                    let at = event.position();
+                    let (x, y) = (logical(at.x), logical(at.y));
+                    if inside.iter().any(|id| book.covers(id, x, y)) {
+                        return;
+                    }
                     if options.open_on_double_click && event.click_count() == 2 {
                         activate(click_tid.clone(), cx);
                     } else {
@@ -3754,11 +4035,16 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .border_color(marker)
                 .child(mark_control);
 
-            for (col_idx, col) in spec.columns.iter().enumerate() {
+            if let Some(view) = view {
+                row_div = row_div.items_start();
+                let cell = div().w_full().border(px(1.)).px(px(3.)).child(view.0);
+                let cell = cell.border_color(gpui::transparent_black());
+                row_div = row_div.child(div().flex_1().min_w_0().overflow_hidden().child(cell));
+            }
+            for (col_idx, col) in cells.iter().enumerate() {
                 let part = RowPart::Cell(col.key);
                 let has_inline_edit = env.part == part && col.inline_edit.is_some();
-                let cell_inner = if has_inline_edit && editing_row.as_deref() == Some(key.as_str())
-                {
+                let cell_inner = if has_inline_edit && editing_row == Some(row_idx) {
                     // The editor draws its own ring.
                     probe_clipped_target(
                         &env.bounds_book,
@@ -3819,56 +4105,51 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
 
             // Measure the actual row. A pane can be wider than the table,
             // especially when the table is centered or shares a column.
-            let probed_row = probe_clipped_target(
+            let has_ring = env.focused_id == row_tid && env.part == RowPart::Whole;
+            let mut probed_row = probe_clipped_target(
                 &env.bounds_book,
                 row_tid,
                 clip_id.clone(),
-                is_focused && env.part == RowPart::Whole,
+                has_ring,
                 is_hit,
                 env.app_cx,
                 row_div,
             )
-            .w_full();
+            .w_full()
+            .into_any_element();
+            if let Some((_, inset)) = held.filter(|(index, _)| *index == row_idx) {
+                hold = Some(live_log::Anchor::on(&mut probed_row, inset));
+            }
+            if partial {
+                let text = &env.bounds_book.text;
+                let row = text.track_row(div().w_full().relative(), &key);
+                probed_row = row.child(probed_row).into_any_element();
+            }
+            // A heading shares the child of its first row. The scroll handle
+            // finds a row by its number among the children.
+            let child = div().w_full().flex_shrink_0();
             let heading = groups
                 .get(row_idx)
                 .filter(|name| !name.is_empty())
                 .filter(|name| row_idx == 0 || groups[row_idx - 1] != **name)
                 .map(|name| {
-                    let count = groups
-                        .iter()
-                        .zip(&visible_rows)
-                        .filter(|(other, row)| *other == name && (spec.counts)(row))
-                        .count();
-                    group_heading(name, count, &colors)
+                    group_heading(name, group_sizes[name.as_str()], &colors)
                         .px(px(inset + 7.))
                         .pt(px(if row_idx == 0 { vertical } else { 14. }))
                         .pb(px(vertical))
                 });
-            headings.push(heading);
-            row_elements.push(probed_row.into_any_element());
-        }
-
-        let (hold, heights) = match self.logs.as_deref_mut() {
-            Some(logs) => {
-                let keys = visible_rows.iter().map(|r| r.item_key().to_string());
-                let state = logs.entry(clip_id.clone()).or_default();
-                let hold = state.hold_table(keys.collect(), &mut row_elements, &scroll_handle);
-                (hold, state.headings.clone())
-            }
-            None => Default::default(),
-        };
-        // A heading shares the child of its first row. The scroll handle
-        // finds a row by its number among the children.
-        let row_elements = headings
-            .into_iter()
-            .zip(row_elements)
-            .zip(&visible_keys)
-            .map(|((heading, row), key)| {
-                let child = div().w_full().flex_shrink_0();
-                let Some(heading) = heading else {
-                    return child.child(row);
-                };
-                let (heights, key) = (heights.clone(), key.clone());
+            let Some(heading) = heading else {
+                row_elements.push(child.child(probed_row));
+                continue;
+            };
+            let heights = heights.clone();
+            let heading = if partial {
+                let text = &env.bounds_book.text;
+                (text.track_row(div().w_full().relative(), &key)).child(heading)
+            } else {
+                heading
+            };
+            row_elements.push(
                 child
                     .on_children_prepainted(move |parts, _, _| {
                         if let [heading, row] = parts[..] {
@@ -3877,8 +4158,9 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                         }
                     })
                     .child(heading)
-                    .child(row)
-            });
+                    .child(probed_row),
+            );
+        }
 
         // 3. Scroll viewport + proportional vertical scrollbar thumb
         // Direct children let GPUI reveal the focused key during layout,
@@ -3909,7 +4191,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             div().w(px(6.0)).h_full().flex_shrink_0().into_any_element()
         };
 
-        let book = env.bounds_book.clone();
+        let (book, settling) = (env.bounds_book.clone(), scroll_handle.clone());
         let viewport_row = selection::scope(
             div(),
             &book,
@@ -3957,7 +4239,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             if sel_count > 0 {
                 left.push(format!("{sel_count} selected"));
             }
-            left.push(row_position(focused_row_idx, total));
+            left.push(row_position(focused_row, total));
         }
         let right = if total == 0 {
             if filter_q.is_empty() {
@@ -3972,7 +4254,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         } else if vis_count > 0 {
             let verb = if range_unmarks { "unmark" } else { "mark" };
             format!("Enter {verb} · Esc cancel")
-        } else if focused_row_idx.is_none() || !env.mode.is_quiescent() {
+        } else if focused_row.is_none() || !env.mode.is_quiescent() {
             if above + below > 0 {
                 format!("↑ {above} above   ↓ {below} below")
             } else {
@@ -4036,14 +4318,19 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             .on_children_prepainted(move |_, window, cx| {
                 // The footer was built from the previous frame. Sorting and
                 // wheel input can move both edges without changing row count.
-                let visible = |key: &String| book.is_visible(&format!("{table_id}:row:{key}"));
-                if first_vis_idx != visible_keys.iter().position(visible)
-                    || last_vis_idx != visible_keys.iter().rposition(visible)
+                let visible = |row: &&usize| {
+                    let key = &visible_keys[**row];
+                    book.is_visible(&format!("{table_id}:row:{key}"))
+                };
+                let unsettled = window_state.borrow_mut().settle(&settling);
+                if unsettled
+                    || first_vis_idx.as_ref() != drawn.iter().find(visible)
+                    || last_vis_idx.as_ref() != drawn.iter().rfind(visible)
                 {
                     window.defer(cx, |window, _| window.refresh());
                 }
             })
-            .child(scroll_footer);
+            .children((!options.hide_position).then_some(scroll_footer));
 
         SableElement::from_any(body.into_any_element())
     }
@@ -4860,6 +5147,7 @@ pub enum ShellEffect<S, Msg: Clone + 'static> {
     ReplaceOverlay(OverlayId, OverlaySpec<Msg>),
     CloseOverlay(OverlayId),
     ExpireLocalCommands(String),
+    ClearSearch,
     RecordChange,
     ClearSelection(&'static str),
     Unmark(&'static str, String),
@@ -4874,6 +5162,7 @@ pub enum ShellEffect<S, Msg: Clone + 'static> {
     ScrollToEnd(String),
     RevealRegion(String, ScrollAlign),
     AlignRegion(String, ScrollAlign),
+    RevealRow(&'static str, String, ScrollAlign),
     Yank(YankPayload),
     OpenUrl(String),
     ActivateWindow,
@@ -4886,6 +5175,7 @@ pub struct ShellCtx<S, Msg: Clone + 'static> {
     effects: Vec<ShellEffect<S, Msg>>,
     selections: HashMap<&'static str, TableSelection>,
     current_rows: HashMap<&'static str, String>,
+    following: HashSet<String>,
     focused_id: String,
     window_active: bool,
 }
@@ -4896,6 +5186,7 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
             effects: Vec::new(),
             selections: HashMap::new(),
             current_rows: HashMap::new(),
+            following: HashSet::new(),
             focused_id: String::new(),
             window_active: true,
         }
@@ -4904,6 +5195,7 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     pub(crate) fn with_snapshot(
         selections: HashMap<&'static str, TableSelection>,
         current_rows: HashMap<&'static str, String>,
+        following: HashSet<String>,
         focused_id: String,
         window_active: bool,
     ) -> Self {
@@ -4911,6 +5203,7 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
             effects: Vec::new(),
             selections,
             current_rows,
+            following,
             focused_id,
             window_active,
         }
@@ -4940,6 +5233,12 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     /// the first row.
     pub fn current_row(&self, table_id: &str) -> Option<&str> {
         self.current_rows.get(table_id).map(String::as_str)
+    }
+
+    /// Whether a mounted [UiFrame::live_log] or [UiFrame::live_list_with]
+    /// follows its end.
+    pub fn is_following(&self, id: &str) -> bool {
+        self.following.contains(id)
     }
 
     /// Inspect both matching and hidden marks of a mounted table.
@@ -5009,9 +5308,18 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
             .push(ShellEffect::ExpireLocalCommands(reason.into()));
     }
 
+    /// Forget the `/` query and its highlights. Call it when the app starts a
+    /// search of its own or opens another document, so `n` and `N` go to
+    /// [ModalApp::on_next_match]. Table filters and marks stay, and
+    /// [ModalApp::on_clear_search] is not called.
+    pub fn clear_search(&mut self) {
+        self.effects.push(ShellEffect::ClearSearch);
+    }
+
     /// Focus a control without activating it. In idle Normal mode this works
-    /// for a mounted control or one added by the same update. An absent ID
-    /// expires after the next view. Never redirects an active editor, text
+    /// for a mounted control or one added by the same update. In a long list,
+    /// a control whose ID holds the key of its row need not be in view. An
+    /// absent ID expires after the next view. Never redirects an active editor, text
     /// selection or feedback session, or crosses to another layer.
     pub fn focus_control(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::FocusControl(id.into()));
@@ -5033,12 +5341,18 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
 
     /// Reveal the start of a mounted content area or table after replacing its
     /// contents, such as a list that the app narrows while a filter is typed.
+    /// Does nothing where someone has a range open or is in the middle of a
+    /// command. A command can still call it from its own update.
     pub fn scroll_to_top(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::ScrollToTop(id.into()));
     }
 
-    /// Show the bottom of a mounted scroll area, including content added
-    /// in this update. Resumes automatic following in [UiFrame::live_log].
+    /// Show the bottom of a mounted scroll area or table, including content
+    /// added in this update. Resumes automatic following in
+    /// [UiFrame::live_log] and [UiFrame::live_list_with]. A focus on a row
+    /// moves to the last one, unless [Self::focus_control] chooses a control
+    /// afterwards. Like [Self::scroll_to_top], it leaves an open range and a
+    /// command that waits for its next key alone.
     pub fn scroll_to_end(&mut self, id: impl Into<String>) {
         self.effects.push(ShellEffect::ScrollToEnd(id.into()));
     }
@@ -5060,6 +5374,28 @@ impl<S, Msg: Clone + 'static> ShellCtx<S, Msg> {
     pub fn align_region(&mut self, name: impl Into<String>, align: ScrollAlign) {
         self.effects
             .push(ShellEffect::AlignRegion(name.into(), align));
+    }
+
+    /// Bring a row of a table or list to this place in the view and make it
+    /// the current row, without moving the focus. A move into the table, such
+    /// as `l` or `}`, then starts there. The row can be out of view, or added
+    /// by the same update. An absent key expires after the next view. The
+    /// place yields to a scroll or a key in the table.
+    ///
+    /// If the focus is in that table, it moves to the row, also when a dialog
+    /// or a change of screen covers the table at the time. To choose a control
+    /// in the row, call [Self::focus_control] too, before or after. While
+    /// someone edits, selects or reads there, nothing happens.
+    /// [UiFrame::live_list_with] stops following, unless the row is the last
+    /// one.
+    pub fn reveal_row(
+        &mut self,
+        table_id: &'static str,
+        key: impl Into<String>,
+        align: ScrollAlign,
+    ) {
+        self.effects
+            .push(ShellEffect::RevealRow(table_id, key.into(), align));
     }
 
     /// Switch between the user's active light and dark themes.
@@ -5237,6 +5573,17 @@ impl<Msg: 'static> Subscription<Msg> {
     }
 }
 
+/// The key pressed for [ModalApp::on_fold_row].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    /// `za`
+    Toggle,
+    /// `zo`
+    Open,
+    /// `zc`
+    Close,
+}
+
 /// Core application trait hosted by `ModalShell<A>`. Applications never touch `gpui::FocusHandle`
 /// or top-level `on_key_down`; all universal modal interactions live in `ModalShell`.
 #[diagnostic::on_unimplemented(
@@ -5356,6 +5703,28 @@ pub trait ModalApp: Sized + 'static {
         None
     }
 
+    /// What `za`, `zo` and `zc` do on a row when that differs from Enter, such
+    /// as folding the section around a line. They ask for the row around a
+    /// focused link or field, and in a range for the row with the cursor.
+    fn on_fold_row(&self, _table_id: &'static str, _key: &str, _fold: Fold) -> Option<Self::Msg> {
+        None
+    }
+
+    /// What `n` and `N` do on a page that shows results of the app's own
+    /// search. `count` is the number typed before the key, or 1. A `/` search
+    /// typed on this screen answers them until Clear search or
+    /// [ShellCtx::clear_search]. That first Clear search ends nothing else, so
+    /// the reader can go on with the results. In a range or a dialog the app
+    /// is not asked.
+    fn on_next_match(
+        &self,
+        _screen: Self::Screen,
+        _forward: bool,
+        _count: usize,
+    ) -> Option<Self::Msg> {
+        None
+    }
+
     /// What Esc does on a page that was opened from another one. It is sent
     /// once Esc has nothing left to close or clear. Return None on the page
     /// that the others lead back to.
@@ -5427,6 +5796,10 @@ impl ContentScrollInfo {
             offset_px: (-logical(handle.offset().y)).max(0.),
             max_offset_px: logical(handle.max_offset().y).abs(),
         }
+    }
+
+    pub(crate) fn is_at_end(&self) -> bool {
+        self.max_offset_px - self.offset_px <= SCROLL_EDGE_EPS_PX
     }
 
     pub(crate) fn overflows(&self) -> bool {
@@ -5555,7 +5928,7 @@ pub mod prelude {
             BarCommand, ButtonLabel, ButtonStyle, CaptureBinding, CaptureError, CaptureKey,
             CaptureObservation, CaptureSpec, ClipboardImage, Closed, CodeBlockOptions,
             ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerField,
-            DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FigureStyle, FrameError,
+            DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FigureStyle, Fold, FrameError,
             InlineCellEdit, KeymapError, LeaderBinding, LeaderKeymap, LiveLog, LocalBinding,
             LocalKeymap, ModalApp, ModalItem, OverlayId, OverlaySpec, ParagraphSpan, PickerEntry,
             PickerSpec, RegionObservation, SableElement, SableTone, ScreenSpec, ShellCtx,
@@ -5569,4 +5942,22 @@ pub mod prelude {
         theme::{Appearance, COLOR_TOKENS, ColorTokens, Rgba8, Theme},
     };
     pub use sable_core::core::{EmbeddedVimSubmode, SharedAction};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_row;
+
+    #[test]
+    fn a_row_is_named_by_a_whole_word() {
+        for id in ["chat:3", "3", "3:link", "note-3-text", "33:3"] {
+            assert!(names_row(id, "3"), "{id}");
+        }
+        for id in ["chat:31", "chat:13", "a3", "3b", "", "chat"] {
+            assert!(!names_row(id, "3"), "{id}");
+        }
+        assert!(names_row("send:zoë b", "zoë b"));
+        assert!(!names_row("send:zoë", "zo"));
+        assert!(!names_row("send", ""));
+    }
 }

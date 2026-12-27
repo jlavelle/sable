@@ -6,7 +6,7 @@
 
 use std::{
     any::Any,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixListener,
     path::{Path, PathBuf},
@@ -51,11 +51,11 @@ use crate::{
     framework::{
         ButtonStyle, CaptureKey, CaptureObservation, CaptureSpec, ClipboardImage, CommandBar,
         ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerSpec,
-        FrameError, GroupOption, LeaderBinding, LocalBinding, ModalApp, MountedScroll, OverlayId,
-        OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SCROLL_EDGE_EPS_PX, SableElement,
-        ScreenSpec, ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg, ShellRenderEnv,
-        TableScrollInfo, UiFrame, YankPayload, YankSelectionHook, YankSpec, content_clip_id,
-        content_scroll_id_from_clip, format_bounded_digest,
+        Fold, FrameError, GroupOption, LeaderBinding, LocalBinding, ModalApp, MountedScroll,
+        OverlayId, OverlaySpec, PickerEntry, PickerSpec, RegisteredControl, SCROLL_EDGE_EPS_PX,
+        SableElement, ScreenSpec, ShellCtx, ShellEffect, ShellObservation, ShellOrAppMsg,
+        ShellRenderEnv, TableScrollInfo, UiFrame, YankPayload, YankSelectionHook, YankSpec,
+        content_clip_id, content_scroll_id_from_clip, format_bounded_digest, names_row,
     },
     primitives::{
         SableAppShell, SableBadge, SableButton, SableCluster, SableCode, SableKbd, SableStatusbar,
@@ -197,6 +197,20 @@ enum FormStep {
         backwards: bool,
     },
     Submit,
+    /// Take the change of a field back, or make it again, once the row with
+    /// the field is drawn.
+    Restore {
+        control: String,
+        again: bool,
+    },
+    Type,
+    Visit(FieldVisit),
+}
+
+#[derive(Clone, Copy)]
+struct FieldVisit {
+    backwards: bool,
+    is_problem: bool,
 }
 
 struct PendingFocus {
@@ -297,6 +311,9 @@ pub struct ModalShell<A: ModalApp> {
     controls: Vec<RegisteredControl<A::Msg>>,
     command_bars: Vec<CommandBar<A::Msg>>,
     last_rendered_visual_ids: Vec<String>,
+    range_table: Option<&'static str>,
+    last_focused_index: std::cell::Cell<usize>,
+    last_caret_line: std::cell::Cell<Option<f32>>,
     frame_errors: Vec<FrameError>,
     runtime_invariant_errors: Vec<String>,
     table_selections: HashMap<&'static str, SelectionSet>,
@@ -320,7 +337,7 @@ pub struct ModalShell<A: ModalApp> {
     display_scale: f32,
     active_content_scrolls: Vec<MountedScroll>,
     explicit_end: Option<String>,
-    table_row_order: HashMap<&'static str, Vec<(String, YankPayload)>>,
+    table_row_order: HashMap<&'static str, Rc<[String]>>,
     table_yank_hooks: HashMap<&'static str, YankSelectionHook>,
     vim_fields: VimFields,
     pending_vim_field: Option<PendingField>,
@@ -337,9 +354,15 @@ pub struct ModalShell<A: ModalApp> {
     // for it and must not run as commands.
     lost_typing: Option<Task<()>>,
     range_count: Option<usize>,
+    /// The range behind a pending `,`, or `None` inside when it broke.
+    range_behind: Option<Option<usize>>,
     split_requested: Option<PaneId>,
     search_scroll: Option<(Entity<VimInputState>, usize)>,
     pending_step: Option<FormStep>,
+    /// Keys act on the outcome of a step, so they wait for it.
+    step_waits: bool,
+    waiting_keys: VecDeque<Keystroke>,
+    replays_keys: bool,
     last_field: String,
     focus_restored: bool,
     region_reveal: Option<RegionReveal>,
@@ -370,6 +393,8 @@ pub struct ModalShell<A: ModalApp> {
     /// The key being handled is a repeat of a held one.
     held: bool,
     pub last_search: String,
+    /// Where `last_search` was typed. None for a dialog.
+    search_screen: Option<A::Screen>,
     search_origin_focus: Option<FocusSnapshot>,
     // A held worker has no entry. Its app wants it, but no thread runs.
     subscriptions: HashMap<String, Option<ActiveSubscription>>,
@@ -414,6 +439,8 @@ fn confirm_options<Msg>(spec: &ConfirmSpec<Msg>) -> HashMap<String, GroupOption>
     }
     found
 }
+
+const PAGE_COMMANDS_WAIT: &str = "Page commands wait until you close this";
 
 impl<A: ModalApp> ModalShell<A> {
     pub fn new(app: A, window: Option<&mut Window>, cx: &mut Context<Self>) -> Self {
@@ -502,6 +529,9 @@ impl<A: ModalApp> ModalShell<A> {
             controls: Vec::new(),
             command_bars: Vec::new(),
             last_rendered_visual_ids: Vec::new(),
+            range_table: None,
+            last_caret_line: Default::default(),
+            last_focused_index: std::cell::Cell::new(0),
             frame_errors: Vec::new(),
             runtime_invariant_errors: Vec::new(),
             table_selections: HashMap::new(),
@@ -535,9 +565,13 @@ impl<A: ModalApp> ModalShell<A> {
             current_rows: HashMap::new(),
             lost_typing: None,
             range_count: None,
+            range_behind: None,
             split_requested: None,
             search_scroll: None,
             pending_step: None,
+            step_waits: false,
+            waiting_keys: VecDeque::new(),
+            replays_keys: false,
             last_field: String::new(),
             focus_restored: false,
             region_reveal: None,
@@ -563,6 +597,7 @@ impl<A: ModalApp> ModalShell<A> {
             block_repeats: false,
             held: false,
             last_search: String::new(),
+            search_screen: None,
             search_origin_focus: None,
             subscriptions: HashMap::new(),
             hold_workers,
@@ -606,16 +641,25 @@ impl<A: ModalApp> ModalShell<A> {
     pub(crate) fn control_stops(&self) -> impl Iterator<Item = &str> {
         self.controls
             .iter()
-            .filter(|c| c.table_row_key.is_none())
+            .filter(|c| c.row_table().is_none())
             .map(|c| c.id.as_str())
+    }
+
+    /// The controls inside rows, each with the ID of its row.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn controls_in_rows(&self) -> impl Iterator<Item = (String, String)> {
+        self.controls.iter().filter_map(|c| {
+            let home = c.inside.as_ref()?;
+            Some((home.row.to_string(), c.id.as_str().to_owned()))
+        })
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn focused_stop_id(&self) -> String {
         self.focused_control().map_or_else(String::new, |c| {
-            let row = c.table_row_key.as_ref().and(c.table_id);
-            let first =
-                row.and_then(|table| self.controls.iter().find(|c| c.table_id == Some(table)));
+            let first = c
+                .row_table()
+                .and_then(|table| self.controls.iter().find(|c| c.table_id == Some(table)));
             first.unwrap_or(c).id.as_str().to_owned()
         })
     }
@@ -672,7 +716,7 @@ impl<A: ModalApp> ModalShell<A> {
     /// - Rows and branches must have non-empty payloads. Fields carry their exact value.
     pub fn yank_audit_violations(&self) -> Vec<String> {
         let mut errs = Vec::new();
-        for ctrl in &self.controls {
+        for ctrl in self.controls.iter().filter(|ctrl| ctrl.drawn) {
             let low = ctrl.label.to_ascii_lowercase();
             match ctrl.yank.as_payload() {
                 None => {
@@ -781,14 +825,30 @@ impl<A: ModalApp> ModalShell<A> {
             rows: self
                 .focused_row()
                 .and_then(|(table, _)| self.table_row_order.get(table))
-                .map(|rows| rows.iter().map(|(key, _)| key.clone()).collect())
+                .map(|rows| rows.to_vec())
                 .unwrap_or_default(),
         }
     }
 
+    /// The row under the focus, or the one around the focused control.
     fn focused_row(&self) -> Option<(&'static str, &str)> {
         let control = self.focused_control()?;
+        if let Some(home) = &control.inside {
+            let row = &self.controls[self.focused_row_control()?];
+            return Some((home.table, row.table_row_key.as_deref()?));
+        }
         Some((control.table_id?, control.table_row_key.as_deref()?))
+    }
+
+    /// The scroll area behind a clip, of a table or of other content.
+    fn clip_scroll(&self, clip: &str) -> Option<&ScrollHandle> {
+        clip.strip_prefix("clip:table:").map_or_else(
+            || {
+                let content = content_scroll_id_from_clip(clip)?;
+                self.content_scrolls.get(content)
+            },
+            |table| self.table_scrolls.get(table),
+        )
     }
 
     fn remember_row(&mut self) {
@@ -811,9 +871,335 @@ impl<A: ModalApp> ModalShell<A> {
             .filter(|(table, key)| {
                 self.table_row_order
                     .get(table)
-                    .is_some_and(|rows| rows.iter().any(|(k, _)| k == key))
+                    .is_some_and(|rows| rows.contains(key))
             })
             .collect()
+    }
+
+    /// The focus, and the one that waits below a dialog.
+    fn stops(&self) -> [Option<String>; 2] {
+        let covered = self.overlays.frames().first().map(|frame| {
+            let saved = &frame.saved_focus;
+            saved.part.id_in(&saved.target_id)
+        });
+        [Some(self.focus_stop()), covered]
+    }
+
+    fn following(&self) -> HashSet<String> {
+        let stops = self.stops();
+        let searches = matches!(self.mode, ModalMode::Search { .. });
+        let selects = searches || self.reading.is_some() || self.range_anchor().is_some();
+        let follows = |(id, log): (&String, &crate::framework::LogState)| {
+            let Some(table) = id.strip_prefix("clip:table:") else {
+                let mounted = self.active_content_scrolls.iter().any(|s| s.id == *id);
+                let handle = self.content_scrolls.get(id).filter(|_| mounted)?;
+                return log.follows(None, false, handle).then(|| id.to_owned());
+            };
+            log.tail.as_ref()?;
+            self.table_row_order.get(table)?;
+            let stop = stops.iter().flatten();
+            let row = stop
+                .filter_map(|stop| Some((log.row_key(table, stop)?, stop)))
+                .next();
+            let in_control = row.is_some_and(|(_, stop)| log.inside.contains_key(stop));
+            let handle = self.table_scrolls.get(table)?;
+            log.follows(row.map(|(key, _)| key), selects || in_control, handle)
+                .then(|| table.to_owned())
+        };
+        self.logs.iter().filter_map(follows).collect()
+    }
+
+    fn tail_of(&mut self, table: &str) -> Option<&mut crate::tail::Tail> {
+        self.logs
+            .get_mut(&format!("clip:table:{table}"))?
+            .tail
+            .as_mut()
+    }
+
+    fn log_of(&self, table: &str) -> Option<&crate::framework::LogState> {
+        self.logs.get(&format!("clip:table:{table}"))
+    }
+
+    fn reveal_row(
+        &mut self,
+        table: &'static str,
+        key: String,
+        align: ScrollAlign,
+        cx: &mut Context<Self>,
+    ) {
+        // This table can be in a view that is not drawn yet. The frame that
+        // shows the row takes the focus along then. Here it moves only for
+        // the keys that come before that frame.
+        let focused = self.focused_row().filter(|(own, _)| *own == table);
+        let is_read = self.reading.is_some() && self.log_of(table).is_some_and(|log| log.is_read);
+        if is_read || focused.is_some() && !self.can_focus_control() {
+            return;
+        }
+        let row = format!("{table}:row:{key}");
+        if focused.is_some_and(|(_, own)| own != key)
+            && self.pending_focus.is_none()
+            && self.locate(&row).is_some()
+        {
+            self.cancel_step();
+            self.set_focus_id_no_reveal(row);
+        }
+        let rows = self.table_row_order.get(table);
+        if rows.is_some_and(|rows| rows.contains(&key)) {
+            self.current_rows.insert(table, key.clone());
+        }
+        let handle = self.table_scrolls.entry(table).or_default();
+        let log = self.logs.entry(format!("clip:table:{table}")).or_default();
+        log.asks_for_end = false;
+        log.asks_for_top = false;
+        log.yields = false;
+        log.window.borrow_mut().ask_for(key, align, handle);
+        cx.notify();
+    }
+
+    /// Take the focus along to the rows that the app asked for, also the one
+    /// that waits below a dialog. Returns whether the focus is on another row
+    /// than the one shown, and whether it moved.
+    fn bring_focus(&mut self) -> (bool, bool) {
+        let brought = |(clip, log): (&String, &mut crate::framework::LogState)| {
+            let ended = log.brings.take();
+            let key = log.window.borrow_mut().take_new().or(ended)?;
+            Some((clip.clone(), key, std::mem::take(&mut log.yields)))
+        };
+        let brought: Vec<_> = self.logs.iter_mut().filter_map(brought).collect();
+        let (mut stays, mut moved) = (false, false);
+        for (clip, key, yields) in brought {
+            let Some(table) = clip.strip_prefix("clip:table:") else {
+                continue;
+            };
+            let log = &self.logs[&clip];
+            let elsewhere = |stop: &str| log.row_key(table, stop).is_some_and(|own| own != key);
+            let row = format!("{table}:row:{key}");
+            for saved in self.overlays.returns_mut() {
+                if elsewhere(&saved.target_id) {
+                    saved.target_id.clone_from(&row);
+                    saved.part = RowPart::Whole;
+                }
+            }
+            if !elsewhere(&self.focused_id) {
+                continue;
+            }
+            if yields || !self.can_focus_control() {
+                // An end stays in view for someone who types above it.
+                stays |= yields || self.logs[&clip].window.borrow().is_revealing();
+                self.end_reveal(&clip);
+            } else {
+                self.set_focus_id_no_reveal(row);
+                moved = true;
+            }
+        }
+        (stays, moved)
+    }
+
+    /// Someone is in the middle of a command on what has the focus here, so an
+    /// update of the app must not move it. The command has ended by the time
+    /// that its own update runs.
+    fn holds_area(&self, id: &str) -> bool {
+        let clip = if self.table_scrolls.contains_key(id) {
+            format!("clip:table:{id}")
+        } else {
+            content_clip_id(id)
+        };
+        let inside = |c: &RegisteredControl<A::Msg>| {
+            let own = c.scroll_clip.as_deref();
+            c.row_table() == Some(id) || self.bounds_book.is_clipped_by(own, &clip)
+        };
+        self.reading.is_none()
+            && self.mode.awaits_key()
+            && self.focused_control().is_some_and(inside)
+    }
+
+    /// The first row takes the focus from one that the top doesn't show.
+    fn focus_top(&mut self, table: &str, takes_focus: bool) -> bool {
+        let clip = format!("clip:table:{table}");
+        let first = self
+            .table_row_order
+            .get(table)
+            .and_then(|rows| rows.first());
+        let (Some(log), Some(first)) = (self.logs.get(&clip), first) else {
+            return false;
+        };
+        let book = &self.bounds_book;
+        let handle = &self.table_scrolls[table];
+        let moved = book.scrolled_since_paint(&clip, handle);
+        let view = book.get_clip(&clip);
+        let hidden = |stop: &str| {
+            let rect = book.get(stop).map(|rect| Rect2D {
+                y: rect.y + moved,
+                ..rect
+            });
+            log.row_key(table, stop).is_some()
+                && view.is_some_and(|view| {
+                    rect.is_none_or(|rect| !is_rect_visible_in_clip(rect, view))
+                })
+        };
+        let row = format!("{table}:row:{first}");
+        for saved in self.overlays.returns_mut() {
+            if hidden(&saved.target_id) {
+                saved.target_id.clone_from(&row);
+                saved.part = RowPart::Whole;
+            }
+        }
+        let moves = takes_focus
+            && self.reading.is_none()
+            && !matches!(self.mode, ModalMode::VimEdit { .. })
+            && !self.mode.awaits_key()
+            && hidden(&self.focused_id);
+        if moves {
+            self.set_focus_id_no_reveal(self.stop_on_arrival(&row));
+        }
+        moves
+    }
+
+    /// Bring the focus along to the top of the tables that this frame
+    /// scrolled there, once it is laid out. Returns whether the focus is in
+    /// one of them.
+    fn settle_tops(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let focused = self.focused_control().and_then(|c| c.row_table());
+        let mut holds_focus = false;
+        for (clip, log) in &mut self.logs {
+            log.asks_for_end = false;
+            let asks = std::mem::take(&mut log.asks_for_top);
+            let takes_focus = !std::mem::take(&mut log.yields);
+            let table = clip.strip_prefix("clip:table:").filter(|_| asks);
+            let Some((&table, _)) =
+                table.and_then(|table| self.table_row_order.get_key_value(table))
+            else {
+                continue;
+            };
+            holds_focus |= takes_focus && focused == Some(table);
+            let entity = cx.entity().downgrade();
+            window.defer(cx, move |_, cx| {
+                let _ = entity.update(cx, |shell, cx| {
+                    if shell.focus_top(table, takes_focus) {
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        holds_focus
+    }
+
+    /// The rows that this view shows for the app are the current ones of
+    /// their tables.
+    fn settle_reveals(&mut self) {
+        for (clip, log) in &self.logs {
+            let mut window = log.window.borrow_mut();
+            let table = clip.strip_prefix("clip:table:");
+            let mounted = table.and_then(|table| self.table_row_order.get_key_value(table));
+            if let Some(key) = window.settle_reveal()
+                && let Some((table, _)) = mounted
+            {
+                self.current_rows.insert(table, key.to_owned());
+            }
+        }
+    }
+
+    /// The area around a table that shows a row for the app can scroll too.
+    fn reveal_rows_around(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for (clip, log) in &self.logs {
+            let row = log.window.borrow().revealed_row().map(str::to_owned);
+            let around = self.bounds_book.clip_parent(clip);
+            let table = clip.strip_prefix("clip:table:");
+            if let (Some(row), Some(table), true) = (row, table, around.is_some()) {
+                let row = format!("{table}:row:{row}");
+                let entity = cx.entity().downgrade();
+                window.defer(cx, move |_, cx| {
+                    let _ = entity.update(cx, |shell, cx| {
+                        if let Some(rect) = shell.bounds_book.get(&row) {
+                            shell.scroll_clips(around, rect, None);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        }
+    }
+
+    /// A row that is taller than the view can have its place while the
+    /// focused control in it is out of view.
+    fn show_control_after_reveal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity().downgrade();
+        window.defer(cx, move |_, cx| {
+            let _ = entity.update(cx, |shell, cx| {
+                shell.reveal_focused_in_scroll(cx);
+                cx.notify();
+            });
+        });
+    }
+
+    fn end_reveal(&self, clip: &str) {
+        if let Some(log) = self.logs.get(clip) {
+            log.window.borrow_mut().end_reveal();
+        }
+    }
+
+    /// Where a move to this control from outside its table goes instead: to
+    /// the row that the app showed there last.
+    fn entry_beside(&self, id: &str) -> Option<String> {
+        let table = self.control_named(id)?.row_table()?;
+        let own = self.focused_control().and_then(|c| c.row_table());
+        let log = self.log_of(table).filter(|_| own != Some(table))?;
+        let row = format!("{table}:row:{}", log.window.borrow().entry.as_ref()?);
+        self.control_named(&row).map(|row| row.id.to_string())
+    }
+
+    fn arrive_at(&mut self, id: &str) {
+        // A search preview is not a choice until Enter accepts it.
+        if matches!(self.mode, ModalMode::Search { .. }) {
+            return;
+        }
+        let control = self.controls.iter().find(|c| c.id.as_str() == id);
+        let place = control.and_then(|c| {
+            let table = c.row_table()?;
+            let row = match &c.inside {
+                Some(home) => home.row.strip_prefix(table)?.strip_prefix(":row:")?,
+                None => c.table_row_key.as_ref()?,
+            };
+            Some((table, row.to_owned()))
+        });
+        if let Some((table, row)) = place
+            && let Some(tail) = self.tail_of(table)
+        {
+            tail.arrive(&row);
+        }
+    }
+
+    /// Remember which row of each list has the focus, whoever moved it.
+    fn settle_tails(&mut self) {
+        if matches!(self.mode, ModalMode::Search { .. }) {
+            return;
+        }
+        let stops = self.stops();
+        for (id, log) in &mut self.logs {
+            let table = id.strip_prefix("clip:table:");
+            let Some(table) = table.filter(|table| {
+                let rows = self.table_row_order.get(table);
+                log.tail.is_some() && rows.is_some_and(|rows| !rows.is_empty())
+            }) else {
+                continue;
+            };
+            let mut rows = stops
+                .iter()
+                .flatten()
+                .filter_map(|stop| log.row_key(table, stop));
+            let row = rows.next().map(str::to_owned);
+            if let Some(tail) = &mut log.tail {
+                tail.settle(row);
+            }
+        }
+    }
+
+    fn way_into(&self, table: &str) -> Option<&RegisteredControl<A::Msg>> {
+        let log = self.log_of(table)?;
+        let window = log.window.borrow();
+        let tail = || log.tail.as_ref()?.way_in();
+        let id = format!("{table}:row:{}", window.entry.as_deref().or_else(tail)?);
+        self.controls.iter().find(|c| c.id.as_str() == id)
     }
 
     fn restore_focus(&mut self, snap: FocusSnapshot) {
@@ -949,6 +1335,7 @@ impl<A: ModalApp> ModalShell<A> {
         let mut ctx = ShellCtx::with_snapshot(
             self.selection_snapshot(),
             self.current_rows(),
+            self.following(),
             self.focus_stop(),
             self.window_active,
         );
@@ -978,7 +1365,17 @@ impl<A: ModalApp> ModalShell<A> {
         ChangeScope::Dialog(self.dialogs_opened)
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
+    /// True when it changed something.
+    fn step_history(&mut self, again: bool, waits: bool, cx: &mut Context<Self>) -> bool {
+        if again {
+            self.redo(waits, cx)
+        } else {
+            self.undo(waits, cx)
+        }
+    }
+
+    /// With `waits`, a field in a row that is not drawn is drawn first.
+    fn undo(&mut self, waits: bool, cx: &mut Context<Self>) -> bool {
         let scope = self.change_scope();
         let is_urgent = self.overlays.is_empty() && self.app.undoes_first();
         if let Some(msg) = self.app.on_undo().filter(|_| is_urgent) {
@@ -987,7 +1384,7 @@ impl<A: ModalApp> ModalShell<A> {
             self.replay_app_msg(msg, cx);
             self.history
                 .undone(entry.unwrap_or(Entry { scope, change }));
-            return;
+            return true;
         }
         while let Some(entry) = self.history.take_undo(scope) {
             let applied = match &entry.change {
@@ -996,6 +1393,12 @@ impl<A: ModalApp> ModalShell<A> {
                     added,
                     removed,
                 } => self.restore_marks(table, removed, added),
+                Change::Value { place, .. } if waits && self.is_out_of_sight(place) => {
+                    let control = place.control.clone();
+                    self.history.redone(entry);
+                    self.await_field(control, false, cx);
+                    return false;
+                }
                 Change::Value {
                     place,
                     before,
@@ -1003,7 +1406,7 @@ impl<A: ModalApp> ModalShell<A> {
                 } => match self.restore_value(place, after, before, cx) {
                     Restored::Done => true,
                     Restored::AlreadyBack => false,
-                    Restored::Refused => return,
+                    Restored::Refused => return false,
                 },
                 Change::App => match self.app.on_undo() {
                     Some(msg) => {
@@ -1015,7 +1418,7 @@ impl<A: ModalApp> ModalShell<A> {
             };
             if applied {
                 self.history.undone(entry);
-                return;
+                return true;
             }
         }
         if !self.overlays.is_empty() {
@@ -1024,12 +1427,14 @@ impl<A: ModalApp> ModalShell<A> {
             self.replay_app_msg(msg, cx);
             let change = Change::App;
             self.history.undone(Entry { scope, change });
+            return true;
         } else {
             self.set_status("Nothing to undo".into());
         }
+        false
     }
 
-    fn redo(&mut self, cx: &mut Context<Self>) {
+    fn redo(&mut self, waits: bool, cx: &mut Context<Self>) -> bool {
         let scope = self.change_scope();
         while let Some(entry) = self.history.take_redo(scope) {
             let applied = match &entry.change {
@@ -1038,6 +1443,12 @@ impl<A: ModalApp> ModalShell<A> {
                     added,
                     removed,
                 } => self.restore_marks(table, added, removed),
+                Change::Value { place, .. } if waits && self.is_out_of_sight(place) => {
+                    let control = place.control.clone();
+                    self.history.undone(entry);
+                    self.await_field(control, true, cx);
+                    return false;
+                }
                 Change::Value {
                     place,
                     before,
@@ -1045,7 +1456,7 @@ impl<A: ModalApp> ModalShell<A> {
                 } => match self.restore_value(place, before, after, cx) {
                     Restored::Done => true,
                     Restored::AlreadyBack => false,
-                    Restored::Refused => return,
+                    Restored::Refused => return false,
                 },
                 Change::App => match self.app.on_redo() {
                     Some(msg) => {
@@ -1057,7 +1468,7 @@ impl<A: ModalApp> ModalShell<A> {
             };
             if applied {
                 self.history.redone(entry);
-                return;
+                return true;
             }
         }
         if !self.overlays.is_empty() {
@@ -1066,9 +1477,16 @@ impl<A: ModalApp> ModalShell<A> {
             self.replay_app_msg(msg, cx);
             let change = Change::App;
             self.history.redone(Entry { scope, change });
+            return true;
         } else {
             self.set_status("Nothing to redo".into());
         }
+        false
+    }
+
+    fn await_field(&mut self, control: String, again: bool, cx: &mut Context<Self>) {
+        self.wait_for(FormStep::Restore { control, again });
+        cx.notify();
     }
 
     fn restore_marks(&mut self, table: &'static str, mark: &[String], unmark: &[String]) -> bool {
@@ -1131,13 +1549,11 @@ impl<A: ModalApp> ModalShell<A> {
     fn apply_effect(&mut self, effect: ShellEffect<A::Screen, A::Msg>, cx: &mut Context<Self>) {
         let align_region = matches!(effect, ShellEffect::AlignRegion(..));
         match effect {
+            ShellEffect::ScrollToTop(id) | ShellEffect::ScrollToEnd(id) if self.holds_area(&id) => {
+            }
             ShellEffect::ScrollToTop(id) => {
-                if let Some(handle) = self.table_scrolls.get(id.as_str()) {
-                    handle.set_offset(point(handle.offset().x, px(0.)));
-                    let clip = format!("clip:table:{id}");
-                    let moved = self.bounds_book.scrolled_since_paint(&clip, handle);
-                    self.track_focus_after_scroll(&clip, moved, true);
-                    cx.notify();
+                if self.table_scrolls.contains_key(id.as_str()) {
+                    self.scroll_table_to_top(&id, cx);
                 } else {
                     self.scroll_content_to(&id, 0., cx);
                 }
@@ -1151,6 +1567,7 @@ impl<A: ModalApp> ModalShell<A> {
                     position: None,
                 });
             }
+            ShellEffect::RevealRow(table, key, align) => self.reveal_row(table, key, align, cx),
             ShellEffect::ToggleTheme => {
                 cx.toggle_theme();
                 self.set_status(theme_status(cx));
@@ -1290,6 +1707,13 @@ impl<A: ModalApp> ModalShell<A> {
                 }
             }
             ShellEffect::ExpireLocalCommands(reason) => self.expire_local_commands(reason),
+            ShellEffect::ClearSearch => {
+                let result = format!("/{} · ", self.last_search.trim());
+                if self.status_msg.starts_with(&result) {
+                    self.set_status(String::new());
+                }
+                self.last_search.clear();
+            }
             ShellEffect::ClearSelection(table_id) => {
                 if let Some(sel) = self.table_selections.get_mut(table_id) {
                     sel.clear();
@@ -1408,7 +1832,7 @@ impl<A: ModalApp> ModalShell<A> {
         // The first focus request for the new layer must work in this
         // update, even if a selection was active on the previous screen.
         self.retire_layer_input();
-        self.exit_text();
+        self.exit_text(cx);
         self.exit_any_vim_edit(cx);
         let saved_focus = self.snapshot_focus();
         let initial_focus = match &spec {
@@ -1697,13 +2121,15 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn control_at(&self, x: f32, y: f32) -> Option<&RegisteredControl<A::Msg>> {
-        self.active_controls().find(|c| {
-            let id = c.id.as_str();
-            self.bounds_book
-                .get(id)
-                .is_some_and(|r| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
-                && self.bounds_book.point_in_clip(id, x, y)
-        })
+        let mut hits = self
+            .active_controls()
+            .filter(|c| self.bounds_book.covers(c.id.as_str(), x, y));
+        let first = hits.next()?;
+        // A press on a control in a row belongs to the control.
+        let inner = hits
+            .find(|c| c.inside.is_some())
+            .filter(|_| first.table_row_key.is_some());
+        Some(inner.unwrap_or(first))
     }
 
     // A release, a double-click or a key repeat belongs to the control
@@ -1762,7 +2188,7 @@ impl<A: ModalApp> ModalShell<A> {
         }
         // The next editor must never inherit the last key of a pointer's
         // previous target, even if both fields are in the same Vim mode.
-        self.pending_step = None;
+        self.cancel_step();
         self.pending_focus = None;
         self.pending_press = None;
         self.press_saved = false;
@@ -1988,6 +2414,7 @@ impl<A: ModalApp> ModalShell<A> {
             .map_or(&self.vim_fields, |layer| &layer.spec.vim_fields)
     }
 
+    /// Whether a field changed, and whether one is new.
     // Field IDs are local to a form. Sharing a buffer across layers can
     // make the two drafts overwrite each other on every paint.
     fn sync_fields(
@@ -1995,8 +2422,8 @@ impl<A: ModalApp> ModalShell<A> {
         requested: Vec<(String, String, bool)>,
         registers: &SharedRegisterStore,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let mut changed = false;
+    ) -> (bool, bool) {
+        let (mut changed, mut mounted) = (false, false);
         for (id, value, multiline) in requested {
             if let Some(field) = fields.get(&id) {
                 field.update(cx, |s, _| s.note_app_value(&value));
@@ -2014,10 +2441,10 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 });
                 fields.insert(id, field);
-                changed = true;
+                mounted = true;
             }
         }
-        changed
+        (changed, mounted)
     }
 
     pub(crate) fn active_vim_entity(&self) -> Option<Entity<VimInputState>> {
@@ -2037,10 +2464,10 @@ impl<A: ModalApp> ModalShell<A> {
             return;
         }
         self.retire_layer_input();
-        self.exit_text();
+        self.exit_text(cx);
         self.exit_any_vim_edit(cx);
         self.pending_vim_field = None;
-        self.pending_step = None;
+        self.cancel_step();
         self.pending_focus = None;
         self.region_reveal = None;
         self.screen_focus.insert(self.screen, self.snapshot_focus());
@@ -2372,6 +2799,11 @@ impl<A: ModalApp> ModalShell<A> {
                     query: String::new(),
                 };
             }
+            // The app's results get `n` back before they are cleared too.
+            ShellCmd::SearchClear if self.covers_results() => {
+                self.set_status(format!("Cleared /{}", self.last_search.trim()));
+                self.last_search.clear();
+            }
             ShellCmd::SearchClear => {
                 self.last_search.clear();
                 self.table_filters.clear();
@@ -2434,9 +2866,20 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn focused_control(&self) -> Option<&RegisteredControl<A::Msg>> {
-        self.controls
-            .iter()
-            .find(|c| c.id.as_str() == self.focused_id)
+        self.controls.get(self.focused_index()?)
+    }
+
+    /// Looks where the focus was found last. A frame asks many times, and a
+    /// long list has thousands of controls.
+    fn focused_index(&self) -> Option<usize> {
+        let is_focused = |c: &RegisteredControl<A::Msg>| c.id.as_str() == self.focused_id;
+        let last = self.last_focused_index.get();
+        if self.controls.get(last).is_some_and(is_focused) {
+            return Some(last);
+        }
+        let index = self.controls.iter().position(is_focused)?;
+        self.last_focused_index.set(index);
+        Some(index)
     }
 
     // Esc and transient counts must never fall back to another table.
@@ -2470,32 +2913,54 @@ impl<A: ModalApp> ModalShell<A> {
         })
     }
 
+    /// Where the open range began, also while `,` waits for its second key.
+    fn range_anchor(&self) -> Option<usize> {
+        match &self.mode {
+            ModalMode::UiVisual { anchor } => Some(*anchor),
+            ModalMode::UiNormal {
+                pending: Some(PendingUiChord::LocalLeader(_)),
+                ..
+            } => self.range_behind?,
+            _ => None,
+        }
+    }
+
     fn current_visual_keys(&self) -> Vec<String> {
-        let ModalMode::UiVisual { anchor } = self.mode else {
+        let Some(anchor) = self.range_anchor() else {
             return Vec::new();
         };
         let Some(tid) = self.active_table_id() else {
             return Vec::new();
         };
-        let rows: Vec<&RegisteredControl<A::Msg>> = self
-            .controls
-            .iter()
-            .filter(|c| c.table_id == Some(tid) && c.table_row_key.is_some())
-            .collect();
-        let Some(cur_idx) = rows.iter().position(|c| c.id.as_str() == self.focused_id) else {
-            return Vec::new();
-        };
-        let lo = anchor.min(cur_idx);
-        let hi = anchor.max(cur_idx);
-        rows.iter()
-            .enumerate()
-            .filter(|(i, _)| *i >= lo && *i <= hi)
-            .filter_map(|(_, c)| c.table_row_key.clone())
-            .collect()
+        let rows = self.table_row_order.get(tid);
+        let ends = rows
+            .zip(self.focused_row_index())
+            .filter(|_| self.focused_control().and_then(|c| c.table_id) == Some(tid));
+        ends.map_or_else(Vec::new, |(rows, cursor)| {
+            SelectionSet::effective_range(rows, anchor, cursor)
+        })
     }
 
     fn focused_row_index(&self) -> Option<usize> {
         match self.focused_control()?.kind {
+            TargetKind::CollectionRow { index } => Some(index),
+            _ => None,
+        }
+    }
+
+    /// The control of the row under the focus, or of the row around it.
+    fn focused_row_control(&self) -> Option<usize> {
+        let at = self.focused_index()?;
+        let Some(home) = &self.controls[at].inside else {
+            return self.controls[at].table_row_key.as_ref().map(|_| at);
+        };
+        // A row registers its controls after itself.
+        let mut above = self.controls[..at].iter();
+        above.rposition(|c| c.id.as_str() == &*home.row)
+    }
+
+    fn row_around_focus(&self) -> Option<usize> {
+        match self.controls[self.focused_row_control()?].kind {
             TargetKind::CollectionRow { index } => Some(index),
             _ => None,
         }
@@ -2506,9 +2971,14 @@ impl<A: ModalApp> ModalShell<A> {
         (digit > 0 || count.is_some()).then(|| (count.unwrap_or(0) * 10 + digit).min(999))
     }
 
-    fn begin_range(&mut self) {
+    fn begin_range(&mut self, cx: &mut Context<Self>) {
         self.range_count = None;
         self.range_prefix = None;
+        if self.focused_row_index().is_none()
+            && let Some(row) = self.focused_row_control()
+        {
+            self.set_focus_id(self.controls[row].id.to_string(), cx);
+        }
         if let Some(index) = self.focused_row_index() {
             self.mode = ModalMode::UiVisual { anchor: index };
             self.set_status(String::new());
@@ -2516,11 +2986,9 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn range_ends(&self) -> Option<RangeEnds> {
-        let ModalMode::UiVisual { anchor } = self.mode else {
-            return None;
-        };
+        let anchor = self.range_anchor()?;
         let table = self.active_table_id()?;
-        let (anchor, _) = self.table_row_order.get(table)?.get(anchor)?;
+        let anchor = self.table_row_order.get(table)?.get(anchor)?;
         Some(RangeEnds {
             table,
             anchor: anchor.clone(),
@@ -2533,10 +3001,41 @@ impl<A: ModalApp> ModalShell<A> {
         self.mode = self.rest_mode();
     }
 
+    /// The second key of `,` in a range. A command acts on the range, which
+    /// becomes marks first. Any other key leaves the range as it was.
+    fn finish_range_command(
+        &mut self,
+        behind: Option<usize>,
+        key: Option<char>,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.current_visual_keys();
+        let commands = self.pending_local.take();
+        let Some(anchor) = behind else {
+            self.mode = self.rest_mode();
+            return;
+        };
+        let command = commands
+            .into_iter()
+            .flatten()
+            .find(|command| Some(command.key) == key);
+        let Some(command) = command else {
+            self.mode = ModalMode::UiVisual { anchor };
+            return;
+        };
+        let table = self.active_table_id();
+        self.end_range();
+        if let Some(table) = table {
+            self.change_marks(table, |marks| marks.mark_range(&range));
+        }
+        self.set_status(String::new());
+        self.run_local_command(command, cx);
+    }
+
     fn select_range(&mut self, ends: &RangeEnds, cx: &mut Context<Self>) -> bool {
         let at = |key: &str| {
             let rows = self.table_row_order.get(ends.table)?;
-            rows.iter().position(|(id, _)| id == key)
+            rows.iter().position(|id| id == key)
         };
         let row = self
             .active_controls()
@@ -2548,7 +3047,7 @@ impl<A: ModalApp> ModalShell<A> {
             return false;
         };
         self.focus_row(&row, cx);
-        self.begin_range();
+        self.begin_range(cx);
         self.mode = ModalMode::UiVisual { anchor };
         true
     }
@@ -2569,7 +3068,7 @@ impl<A: ModalApp> ModalShell<A> {
         let part = self
             .active_controls()
             .find(|c| c.id.as_str() == row)
-            .filter(|c| c.parts.contains(&self.part))
+            .filter(|c| c.parts().contains(&self.part))
             .map_or(RowPart::Whole, |_| self.part);
         self.set_focus_id(part.id_in(row), cx);
     }
@@ -2584,7 +3083,8 @@ impl<A: ModalApp> ModalShell<A> {
             .filter(|c| c.table_id == Some(table))
             .filter_map(|c| Some((c.id.as_str(), c.table_row_key.as_deref()?)))
             .collect();
-        let at = rows.iter().position(|(id, _)| *id == self.focused_id);
+        let own = self.focused_row().map(|(_, key)| key);
+        let at = rows.iter().position(|(_, key)| Some(*key) == own);
         let marked =
             |(_, (_, key)): &(usize, &(&str, &str))| marks.is_some_and(|marks| marks.contains(key));
         let mut found = rows.iter().enumerate().filter(marked);
@@ -2614,25 +3114,39 @@ impl<A: ModalApp> ModalShell<A> {
     // Keep the same proposal under reversal. Never add or substitute records
     // without another gesture when a filter or insertion splits the range.
     fn reconcile_range(&mut self, origin: Option<(&'static str, String)>) -> bool {
-        if !matches!(self.mode, ModalMode::UiVisual { .. }) {
+        if self.range_anchor().is_none() {
             return false;
         }
+        let behind = self.range_behind.is_some();
         if let Some((table, key)) = origin
             && self.focused_control().and_then(|c| c.table_id) == Some(table)
             && let Some(anchor) = self
                 .table_row_order
                 .get(table)
-                .and_then(|order| order.iter().position(|(id, _)| *id == key))
+                .and_then(|order| order.iter().position(|id| *id == key))
         {
-            self.mode = ModalMode::UiVisual { anchor };
+            if behind {
+                self.range_behind = Some(Some(anchor));
+            } else {
+                self.mode = ModalMode::UiVisual { anchor };
+            }
             let next = self.current_visual_keys();
-            let previous: HashSet<_> = self.last_rendered_visual_ids.iter().collect();
-            if next.len() == previous.len() && next.iter().all(|key| previous.contains(key)) {
+            let same_rows = || {
+                let previous: HashSet<_> = self.last_rendered_visual_ids.iter().collect();
+                next.len() == previous.len() && next.iter().all(|key| previous.contains(key))
+            };
+            if next == self.last_rendered_visual_ids || same_rows() {
                 self.last_rendered_visual_ids = next;
                 return false;
             }
         }
-        self.end_range();
+        if behind {
+            // The second key was meant for the range, so it does nothing.
+            self.last_range = self.range_ends().or(self.last_range.take());
+            self.range_behind = Some(None);
+        } else {
+            self.end_range();
+        }
         self.last_rendered_visual_ids.clear();
         self.set_status("Rows changed · select the range again".into());
         true
@@ -2649,15 +3163,13 @@ impl<A: ModalApp> ModalShell<A> {
 
     /// The control an ID names, and which part of it.
     pub(crate) fn locate(&self, id: &str) -> Option<(String, RowPart)> {
-        let ids = || self.active_controls().map(|c| (c.id.as_str(), &c.parts));
+        let ids = || self.active_controls().map(|c| (c.id.as_str(), c.parts()));
         ids()
             .find(|(control, _)| *control == id)
             .map(|(control, _)| (control.to_owned(), RowPart::Whole))
             .or_else(|| {
-                ids().find_map(|(row, parts)| {
-                    let part = parts.iter().find(|part| part.id_in(row) == id)?;
-                    Some((row.to_owned(), *part))
-                })
+                ids()
+                    .find_map(|(row, parts)| Some((row.to_owned(), RowPart::find(parts, row, id)?)))
             })
     }
 
@@ -2684,7 +3196,7 @@ impl<A: ModalApp> ModalShell<A> {
         };
         let keeps = self.controls.iter().any(|c| {
             c.id.as_str() == id
-                && c.parts.contains(&self.part)
+                && c.parts().contains(&self.part)
                 && c.table_id.is_some_and(same_table)
         });
         if keeps {
@@ -2703,7 +3215,7 @@ impl<A: ModalApp> ModalShell<A> {
     // part. A narrower window can also take the column under the ring.
     fn settle_part(&mut self) -> bool {
         if let Some(control) = self.focused_control() {
-            let gone = self.part != RowPart::Whole && !control.parts.contains(&self.part);
+            let gone = self.part != RowPart::Whole && !control.parts().contains(&self.part);
             if gone {
                 self.part = RowPart::Whole;
             }
@@ -2729,39 +3241,49 @@ impl<A: ModalApp> ModalShell<A> {
         links.get(next).map(|id| (*id).to_owned())
     }
 
+    /// Where the ring can stand in a row: on its parts, then on the controls
+    /// drawn in it.
+    fn row_stops(&self, row: usize) -> Vec<String> {
+        let control = &self.controls[row];
+        let id = control.id.as_str();
+        let parts = control.parts().iter().map(|part| part.id_in(id));
+        let inner = self.controls[row + 1..].iter();
+        let inner = inner
+            .take_while(|c| c.inside.as_ref().is_some_and(|home| *home.row == *id))
+            .filter(|c| !c.kind.is_bar());
+        parts.chain(inner.map(|c| c.id.to_string())).collect()
+    }
+
+    fn stop_beside(&self, forward: bool) -> Option<String> {
+        let stops = self.row_stops(self.focused_row_control()?);
+        let own = self.focus_stop();
+        let at = stops.iter().position(|stop| *stop == own)?;
+        let next = at.checked_add_signed(if forward { 1 } else { -1 })?;
+        stops.into_iter().nth(next)
+    }
+
     fn step_part(&mut self, forward: bool, count: usize, cx: &mut Context<Self>) {
         for _ in 0..count {
-            let Some(row) = self.focused_control() else {
+            let Some(row) = self.focused_row_control() else {
+                if let Some(link) = self.neighboring_link(forward) {
+                    self.set_focus_id(link, cx);
+                    continue;
+                }
                 return;
             };
-            if let Some(link) = self.neighboring_link(forward) {
-                self.set_focus_id(link, cx);
-                continue;
-            }
-            let at = row.parts.iter().position(|part| *part == self.part);
-            let step = |at: usize| at.checked_add_signed(if forward { 1 } else { -1 });
-            let id = row.id.as_str();
-            let next = at.and_then(step).and_then(|at| row.parts.get(at));
-            let stop = if let Some(part) = next {
-                Some(part.id_in(id))
-            } else {
-                let rows: Vec<_> = self
-                    .active_controls()
-                    .filter(|c| c.table_id == row.table_id && !c.parts.is_empty())
-                    .collect();
-                rows.iter()
-                    .position(|c| c.id == row.id)
-                    .and_then(step)
-                    .and_then(|at| rows.get(at))
-                    .map(|c| {
-                        let part = if forward {
-                            c.parts.first()
-                        } else {
-                            c.parts.last()
-                        };
-                        part.copied().unwrap_or_default().id_in(c.id.as_str())
-                    })
-            };
+            let stop = self.stop_beside(forward).or_else(|| {
+                let table = self.controls[row].table_id;
+                let is_row = |c: &RegisteredControl<A::Msg>| {
+                    c.table_id == table && c.table_row_key.is_some()
+                };
+                if forward {
+                    let below = self.controls[row + 1..].iter().position(is_row)?;
+                    self.row_stops(row + 1 + below).into_iter().next()
+                } else {
+                    let above = self.controls[..row].iter().rposition(is_row)?;
+                    self.row_stops(above).pop()
+                }
+            });
             let Some(stop) = stop else {
                 return;
             };
@@ -2775,6 +3297,14 @@ impl<A: ModalApp> ModalShell<A> {
             cx.notify();
             return;
         }
+        if let Some(row) = self.focused_row_control() {
+            let stops = self.row_stops(row);
+            let stop = if last { stops.last() } else { stops.first() };
+            if let Some(stop) = stop.cloned() {
+                self.set_focus_id(stop, cx);
+            }
+            return;
+        }
         let link = if last {
             self.links_beside().last()
         } else {
@@ -2782,17 +3312,6 @@ impl<A: ModalApp> ModalShell<A> {
         };
         if let Some(link) = link.map(|c| c.id.as_str().to_owned()) {
             self.set_focus_id(link, cx);
-            return;
-        }
-        if let Some(row) = self.focused_control()
-            && let Some(part) = if last {
-                row.parts.last()
-            } else {
-                row.parts.first()
-            }
-        {
-            let stop = part.id_in(row.id.as_str());
-            self.set_focus_id(stop, cx);
         }
     }
 
@@ -2806,6 +3325,9 @@ impl<A: ModalApp> ModalShell<A> {
         }
         if let Some(c) = self.controls.iter().find(|c| c.id.as_str() == id).cloned() {
             let left = std::mem::replace(&mut self.focused_id, id);
+            if left != self.focused_id {
+                self.arrive_at(&self.focused_id.clone());
+            }
             if self.active_pane != c.pane {
                 self.pane_focus
                     .entry(self.screen)
@@ -2814,7 +3336,7 @@ impl<A: ModalApp> ModalShell<A> {
                 self.pane_origin = None;
             }
             self.active_pane = c.pane;
-            self.active_region = c.region;
+            self.active_region = c.region.to_string();
             if let Some(column) = self.active_region.strip_prefix("column:") {
                 self.last_columns
                     .entry(self.screen)
@@ -2834,7 +3356,7 @@ impl<A: ModalApp> ModalShell<A> {
         column: Option<(PaneId, String)>,
         cx: &mut Context<Self>,
     ) {
-        self.pending_step = None;
+        self.cancel_step();
         self.pending_focus = None;
         // Before the first frame, registered controls belong to the old
         // layer. Apply the initial choice now, so a queued Enter cannot
@@ -2852,8 +3374,24 @@ impl<A: ModalApp> ModalShell<A> {
         if !self.can_focus_control() || (column.is_some() && !self.overlays.is_empty()) {
             return;
         }
+        self.yield_places();
         if self.locate(&id).is_some() {
             self.set_focus_id(id, cx);
+            if let Some((table, row)) = self.focused_row() {
+                let row = row.to_owned();
+                if let Some(log) = self.logs.get_mut(&format!("clip:table:{table}")) {
+                    log.asks_for_top = false;
+                    let rows = self.table_row_order.get(table);
+                    log.asks_for_end &= rows.and_then(|rows| rows.last()) == Some(&row);
+                    let mut window = log.window.borrow_mut();
+                    if window.revealed_row() != Some(&row) {
+                        window.end_reveal();
+                    }
+                }
+                if let Some(tail) = self.tail_of(table) {
+                    tail.ask_for(&row);
+                }
+            }
         } else {
             // An adaptive view can use the column to mount the destination.
             // Try once, on the same layer, after the new controls register.
@@ -2863,6 +3401,48 @@ impl<A: ModalApp> ModalShell<A> {
                 column,
             });
         }
+    }
+
+    /// The app says where the focus goes, after it asked for a place in a
+    /// table.
+    fn yield_places(&mut self) {
+        for log in self.logs.values_mut() {
+            let asks = log.asks_for_top || log.asks_for_end;
+            log.yields = asks || log.window.borrow().is_revealing();
+        }
+    }
+
+    fn wanted_controls(&self) -> Vec<String> {
+        let focus = self.pending_focus.iter().map(|focus| &focus.id);
+        let field = self.pending_vim_field.iter().map(|field| &field.id);
+        let step = self.pending_step.iter().filter_map(|step| match step {
+            FormStep::Restore { control, .. } => Some(control),
+            _ => None,
+        });
+        focus.chain(field).chain(step).cloned().collect()
+    }
+
+    fn search_origin(&self) -> Option<String> {
+        let origin = self.search_origin_focus.as_ref();
+        origin.map(|origin| origin.target_id.clone())
+    }
+
+    fn looks_for_field(&self) -> bool {
+        matches!(self.pending_step, Some(FormStep::Visit(_) | FormStep::Type))
+    }
+
+    fn has_undrawn_rows(&self) -> bool {
+        self.active_controls()
+            .any(|c| c.is_document_row && !c.drawn)
+    }
+
+    /// Whether a row that is not drawn may hold this control. The next frame
+    /// draws the row when a pending step asks for the control.
+    pub(super) fn may_be_undrawn(&self, control: &str) -> bool {
+        self.active_controls().any(|c| {
+            let key = c.table_row_key.as_ref();
+            c.is_document_row && !c.drawn && key.is_some_and(|key| names_row(control, key))
+        })
     }
 
     fn can_focus_control(&self) -> bool {
@@ -2875,7 +3455,8 @@ impl<A: ModalApp> ModalShell<A> {
         self.want_x = None;
         self.want_y = None;
         if self.assign_focus(id) {
-            self.reveal_focused_in_scroll();
+            self.arrive_at(&self.focused_id.clone());
+            self.reveal_focused_in_scroll(cx);
         }
         cx.notify();
     }
@@ -2891,24 +3472,50 @@ impl<A: ModalApp> ModalShell<A> {
         log.heading_above(row.table_row_key.as_ref()?)
     }
 
-    fn reveal_focused_in_scroll(&self) {
-        let Some(ctrl) = self.focused_control() else {
+    /// What to show of a row around the focus: all of it when it fits, else
+    /// the focused control, or the line with the caret in a field that does
+    /// not fit either.
+    fn reveal_target(&self, cx: &App) -> Option<(&RegisteredControl<A::Msg>, Rect2D)> {
+        let ctrl = self.focused_control()?;
+        let rect = self.bounds_book.get(ctrl.id.as_str())?;
+        if ctrl.inside.is_none() {
+            return Some((ctrl, rect));
+        }
+        let view = ctrl.scroll_clip.as_deref();
+        let view = view.and_then(|clip| self.bounds_book.get_clip(clip))?;
+        let fits = |rect: &Rect2D| rect.h <= view.h - 12.;
+        let row = &self.controls[self.focused_row_control()?];
+        let around = self.bounds_book.get(row.id.as_str()).filter(fits);
+        if let Some(around) = around {
+            return Some((row, around));
+        }
+        let line = Some(rect).filter(|rect| !fits(rect));
+        let line = line.and_then(|_| self.active_vim_entity()?.read(cx).caret_line());
+        Some((ctrl, line.unwrap_or(rect)))
+    }
+
+    fn reveal_focused_in_scroll(&self, cx: &App) {
+        let Some((ctrl, rect)) = self.reveal_target(cx) else {
             return;
         };
-        let Some(rect) = self.bounds_book.get(ctrl.id.as_str()) else {
+        let revealed = self.focused_row().is_some_and(|(table, row)| {
+            let log = self.log_of(table);
+            log.is_some_and(|log| log.window.borrow().revealed_row() == Some(row))
+        });
+        if revealed {
             return;
-        };
+        }
         let text_top = self.focused_bar().map(|bar| bar.text_top());
         let text_top = text_top.or_else(|| Some(rect.y - self.heading_above(ctrl)?));
-        let mut table = ctrl.table_id;
-        let mut clip_id = ctrl.scroll_clip.clone();
+        self.scroll_clips(ctrl.scroll_clip.clone(), rect, text_top);
+    }
+
+    /// Scroll a clip and those around it as little as shows this place.
+    fn scroll_clips(&self, mut clip_id: Option<Rc<str>>, rect: Rect2D, text_top: Option<f32>) {
         // A table can sit inside a dialog or area that also scrolls.
         let mut moved = 0.;
         while let Some(id) = clip_id {
-            let handle = table.take().map_or_else(
-                || content_scroll_id_from_clip(&id).and_then(|s| self.content_scrolls.get(s)),
-                |table| self.table_scrolls.get(table),
-            );
+            let handle = self.clip_scroll(&id);
             if let (Some(handle), Some(clip)) = (handle, self.bounds_book.get_clip(&id)) {
                 let cur_y = logical(handle.offset().y);
                 let max_y = logical(handle.max_offset().y).abs();
@@ -3029,35 +3636,36 @@ impl<A: ModalApp> ModalShell<A> {
         let Some(control) = self.focused_control() else {
             return;
         };
-        let handle = if control.table_row_key.is_some() {
-            control
-                .table_id
-                .and_then(|table| self.table_scrolls.get(table))
-        } else {
-            control
-                .scroll_clip
-                .as_deref()
-                .and_then(content_scroll_id_from_clip)
-                .and_then(|id| self.content_scrolls.get(id))
-        };
-        let Some(handle) = handle.cloned() else {
+        // The heading of a column stands above the rows and never scrolls.
+        let own = control.scroll_clip.clone();
+        let Some(clip) = own.filter(|_| control.table_col_key.is_none()) else {
             return;
         };
-        let around = control.scroll_clip.clone();
+        let Some(handle) = self.clip_scroll(&clip).cloned() else {
+            return;
+        };
+        let around = clip.clone();
         // Scrolling the dialog around a table moves it without a reflow.
         let place = move |shell: &Self, handle: &ScrollHandle| {
             let bounds = handle.bounds();
-            let scrolled = around
-                .as_ref()
-                .map_or(0., |clip| shell.bounds_book.scrolled_around(clip));
+            let scrolled = shell.bounds_book.scrolled_around(&around);
             (
                 bounds.origin.x,
                 logical(bounds.origin.y) - scrolled,
                 bounds.size,
             )
         };
-        let prior = (place(self, &handle), handle.max_offset());
-        let painted = handle.offset().y;
+        let row = self.focused_row_control().map(|row| &self.controls[row]);
+        let row = row
+            .filter(|row| row.is_document_row)
+            .map(|row| row.id.clone());
+        let height = move |shell: &Self| {
+            let row = shell.bounds_book.get(row.as_ref()?.as_str())?;
+            Some(row.h)
+        };
+        let prior = (place(self, &handle), handle.max_offset(), height(self));
+        let in_row = control.inside.is_some();
+        let in_field = in_row && matches!(self.mode, ModalMode::VimEdit { .. });
         let id = self.focused_id.clone();
         let pane = control.pane;
         let entity = cx.entity().downgrade();
@@ -3067,23 +3675,28 @@ impl<A: ModalApp> ModalShell<A> {
                 let reflow = new_focus
                     || (prior.0.0, prior.0.2) != (x, size)
                     || (prior.0.1 - y).abs() > SCROLL_EDGE_EPS_PX
-                    || (!held && prior.1 != handle.max_offset());
+                    || (!held && prior.1 != handle.max_offset())
+                    || prior.2.zip(height(shell)).is_some_and(|(was, now)| {
+                        let grew = now > was && (in_row || now <= logical(size.height));
+                        grew || now < was && !shell.bounds_book.is_visible(&id)
+                    })
+                    || (in_field && shell.caret_changed_line(cx));
                 if id != shell.focused_id || shell.reading.is_some() || shell.active_pane != pane {
                     return;
                 }
                 // A key can scroll between the frame and this call. Its own
                 // frame measures the bounds that belong to the new position.
-                let settled = painted.clamp(-handle.max_offset().y.abs(), px(0.));
-                if !reflow && handle.offset().y != painted && handle.offset().y != settled {
+                if !reflow && shell.bounds_book.scrolled_since_paint(&clip, &handle) != 0. {
                     return;
                 }
                 if reflow {
                     let offset = handle.offset();
-                    shell.reveal_focused_in_scroll();
+                    shell.reveal_focused_in_scroll(cx);
                     if handle.offset() != offset {
                         cx.notify();
                     }
-                } else if !shell.bounds_book.is_visible(&id)
+                } else if !in_field
+                    && !shell.bounds_book.is_visible(&id)
                     && let Some(clip) = shell.bounds_book.hiding_clip(&id)
                 {
                     if shell.mode.is_quiescent() || matches!(shell.mode, ModalMode::Hint(_)) {
@@ -3102,7 +3715,7 @@ impl<A: ModalApp> ModalShell<A> {
                         Some(TargetKind::VimField { .. } | TargetKind::CollectionRow { .. })
                     ) {
                         let offset = handle.offset();
-                        shell.reveal_focused_in_scroll();
+                        shell.reveal_focused_in_scroll(cx);
                         if handle.offset() != offset {
                             cx.notify();
                         }
@@ -3110,6 +3723,14 @@ impl<A: ModalApp> ModalShell<A> {
                 }
             });
         });
+    }
+
+    fn caret_changed_line(&self, cx: &App) -> bool {
+        let field = self.active_vim_entity();
+        let line = field.and_then(|field| Some(field.read(cx).caret_line()?.y));
+        let top = self.bounds_book.get(&self.focused_id).map(|rect| rect.y);
+        let line = line.zip(top).map(|(line, top)| line - top);
+        self.last_caret_line.replace(line) != line
     }
 
     // The toolbar has no measured region of its own.
@@ -3198,8 +3819,13 @@ impl<A: ModalApp> ModalShell<A> {
             .and_then(|panes| panes.get(&next_pane))
             .filter(|_| next_pane != PaneId::Toolbar);
         let in_pane = || self.controls.iter().filter(|c| c.pane == next_pane);
-        let target = in_pane()
-            .find(|c| last.is_some_and(|id| c.id.as_str() == id))
+        let shown = self.logs.keys().find_map(|clip| {
+            let row = self.way_into(clip.strip_prefix("clip:table:")?)?;
+            let is_shown = self.log_of(row.table_id?)?.window.borrow().entry.is_some();
+            (is_shown && row.pane == next_pane).then_some(row)
+        });
+        let target = shown
+            .or_else(|| in_pane().find(|c| last.is_some_and(|id| c.id.as_str() == id)))
             .or_else(|| {
                 in_pane().find(|c| {
                     c.table_row_key.is_some()
@@ -3232,7 +3858,7 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn move_directional(&mut self, dir: Dir2D, count: usize, cx: &mut Context<Self>) {
-        for _ in 0..count.max(1) {
+        for left in (0..count.max(1)).rev() {
             // Long labels wrap these two onto separate lines. The keys that
             // choose between them must not depend on the width.
             if let (true, "confirm:cancel", Dir2D::Right) | (true, "confirm:accept", Dir2D::Left) = (
@@ -3253,26 +3879,29 @@ impl<A: ModalApp> ModalShell<A> {
 
             // Table rows vertical stepping: step directly across ALL logical rows (including off-screen!)
             if !dir.is_horizontal()
-                && let Some(ctrl) = self.focused_control()
-                && let Some(tid) = ctrl.table_id
-                && ctrl.table_row_key.is_some()
+                && let Some(row) = self.focused_row_control()
+                && let Some(tid) = self.controls[row].table_id
             {
-                let rows: Vec<String> = self
-                    .controls
-                    .iter()
-                    .filter(|c| c.table_id == Some(tid) && c.table_row_key.is_some())
-                    .map(|c| c.id.as_str().to_owned())
-                    .collect();
-                if let Some(pos) = rows.iter().position(|id| id == &self.focused_id) {
-                    let next = match dir {
-                        Dir2D::Down if pos + 1 < rows.len() => Some(rows[pos + 1].clone()),
-                        Dir2D::Up if pos > 0 => Some(rows[pos - 1].clone()),
-                        _ => None,
-                    };
-                    if let Some(nid) = next {
-                        self.go_to(&nid, cx);
-                        continue;
-                    }
+                let is_row = |c: &&RegisteredControl<A::Msg>| {
+                    c.table_id == Some(tid) && c.table_row_key.is_some()
+                };
+                let (above, below) = self.controls.split_at(row);
+                let mut above = above.iter().rev().filter(is_row);
+                let mut below = below[1..].iter().filter(is_row);
+                let ahead: &mut dyn Iterator<Item = _> = match dir {
+                    Dir2D::Down => &mut below,
+                    _ => &mut above,
+                };
+                let next = ahead.take(left + 1).last().map(|c| c.id.to_string());
+                if let Some(next) = next {
+                    self.go_to(&next, cx);
+                    break;
+                }
+                // Only a single step leaves the rows.
+                if count > 1 {
+                    self.reveal_focused_in_scroll(cx);
+                    cx.notify();
+                    break;
                 }
             }
             // A range has two endpoints in a single table. At an edge do
@@ -3281,23 +3910,37 @@ impl<A: ModalApp> ModalShell<A> {
                 break;
             }
 
-            if dir.is_horizontal()
-                && let Some(link) = self.neighboring_link(dir == Dir2D::Right)
-            {
-                self.set_focus_id(link, cx);
+            let forward = dir == Dir2D::Right;
+            let row = self.focused_row_control();
+            let in_document = row.is_some_and(|row| self.controls[row].is_document_row);
+            let beside = if in_document {
+                self.stop_beside(forward)
+            } else {
+                self.neighboring_link(forward)
+            };
+            if let Some(stop) = beside.filter(|_| dir.is_horizontal()) {
+                self.set_focus_id(stop, cx);
                 continue;
             }
+            // Leaving a row from a control in it is leaving the row.
+            let from = row.filter(|_| in_document);
+            let from = from.map_or(self.focused_id.clone(), |row| {
+                self.controls[row].id.to_string()
+            });
             // Up and down leave a paragraph instead of visiting its links.
             let own_paragraph = self.focused_control().and_then(|c| c.paragraph.clone());
             let in_column = !dir.is_horizontal() && self.active_region.starts_with("column:");
             let same_column = |c: &RegisteredControl<A::Msg>| {
+                if c.inside.is_some() {
+                    return false;
+                }
                 if own_paragraph.is_some()
                     && c.paragraph == own_paragraph
                     && c.id.as_str() != self.focused_id
                 {
                     return false;
                 }
-                !in_column || !c.region.starts_with("column:") || c.region == self.active_region
+                !in_column || !c.region.starts_with("column:") || *c.region == *self.active_region
             };
             let same_pane_ids: Vec<String> = self
                 .controls
@@ -3311,12 +3954,13 @@ impl<A: ModalApp> ModalShell<A> {
                 .iter()
                 .filter(|c| {
                     c.pane != self.active_pane
+                        && c.inside.is_none()
                         && (self.overlays.is_empty() || c.pane == PaneId::Overlay)
                 })
                 .map(|c| c.id.as_str().to_owned())
                 .collect();
             let other_pane_pairs = self.bounds_book.visible_pairs(&other_pane_ids);
-            if let Some(origin) = self.bounds_book.get(&self.focused_id) {
+            if let Some(origin) = self.bounds_book.get(&from) {
                 let (_, oy) = origin.center();
                 let anchor_x = origin.x + origin.w.min(48.0) * 0.5;
                 let want = if dir.is_horizontal() {
@@ -3328,7 +3972,7 @@ impl<A: ModalApp> ModalShell<A> {
                 let own_clip = self.focused_control().and_then(|c| c.scroll_clip.clone());
                 // Past the last row of a table comes whatever follows it in
                 // the dialog or area around it, even out of view.
-                let around = |clip: &String| {
+                let around = |clip: &Rc<str>| {
                     (!dir.is_horizontal())
                         .then(|| book.clip_parent(clip))
                         .flatten()
@@ -3340,7 +3984,7 @@ impl<A: ModalApp> ModalShell<A> {
                             !dir.is_horizontal()
                                 && same_column(c)
                                 && c.scroll_clip != own_clip
-                                && book.is_clipped_by(c.scroll_clip.as_ref(), &clip)
+                                && book.is_clipped_by(c.scroll_clip.as_deref(), &clip)
                                 && c.scroll_clip
                                     .as_deref()
                                     .and_then(|own| book.get_clip(own))
@@ -3352,6 +3996,7 @@ impl<A: ModalApp> ModalShell<A> {
                             .iter()
                             .filter(|c| {
                                 (c.scroll_clip.as_ref() == Some(&clip)
+                                    && c.inside.is_none()
                                     && (c.paragraph.is_none() || same_column(c)))
                                     || nested(c)
                             })
@@ -3414,6 +4059,7 @@ impl<A: ModalApp> ModalShell<A> {
                         &other_pane_pairs,
                     )
                 }) {
+                    let next_id = self.entry_beside(&next_id).unwrap_or(next_id);
                     self.go_to(&next_id, cx);
                     if dir.is_horizontal() {
                         self.want_y = want;
@@ -3424,6 +4070,10 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 }
                 continue;
+            }
+            // The key came to the end of a list whose last row isn't drawn.
+            if row.is_some() && !dir.is_horizontal() {
+                break;
             }
             // Linear fallback only before first-frame bounds are recorded
             let pane_ids: Vec<String> = self
@@ -3632,18 +4282,12 @@ impl<A: ModalApp> ModalShell<A> {
         let Some(mut rect) = self.bounds_book.get(ctrl.id.as_str()) else {
             return false;
         };
-        let mut table = ctrl.table_row_key.as_ref().and(ctrl.table_id);
         let mut clip_id = ctrl.scroll_clip.clone();
         while let Some(id) = clip_id {
-            let content = content_scroll_id_from_clip(&id);
-            let handle = table.take().map_or_else(
-                || content.and_then(|s| self.content_scrolls.get(s)),
-                |table| self.table_scrolls.get(table),
-            );
-            if let Some(handle) = handle {
+            if let Some(handle) = self.clip_scroll(&id) {
                 rect.y += self.bounds_book.scrolled_since_paint(&id, handle);
             }
-            if content.is_some()
+            if (ctrl.inside.is_some() || content_scroll_id_from_clip(&id).is_some())
                 && self
                     .bounds_book
                     .get_clip(&id)
@@ -3660,7 +4304,7 @@ impl<A: ModalApp> ModalShell<A> {
     // substitute was available, reveal the old action before accepting it.
     fn reveal_hidden_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
         if self.focus_scrolled_away() {
-            self.reveal_focused_in_scroll();
+            self.reveal_focused_in_scroll(cx);
             self.set_status(format!("Press again to {action} · Focus restored"));
             cx.notify();
             return true;
@@ -3683,7 +4327,7 @@ impl<A: ModalApp> ModalShell<A> {
     fn deletes_rows(&self) -> bool {
         self.controls.iter().any(|c| c.on_row_delete.is_some())
             || self.table_row_order.iter().any(|(table, rows)| {
-                rows.iter().any(|(key, _)| {
+                rows.iter().any(|key| {
                     self.app
                         .on_delete_selected(table, std::slice::from_ref(key))
                         .is_some()
@@ -3775,8 +4419,44 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
+    fn scroll_table_to_top(&mut self, table: &str, cx: &mut Context<Self>) {
+        let handle = &self.table_scrolls[table];
+        handle.set_offset(point(handle.offset().x, px(0.)));
+        let log = self.logs.entry(format!("clip:table:{table}")).or_default();
+        log.asks_for_end = false;
+        log.asks_for_top = true;
+        log.yields = false;
+        log.window.borrow_mut().end_reveal();
+        self.focus_top(table, true);
+        cx.notify();
+    }
+
+    fn scroll_table_to_end(&mut self, table: &str, cx: &mut Context<Self>) {
+        let on_table = self.focused_control().and_then(|c| c.row_table()) == Some(table);
+        if on_table && self.range_anchor().is_some() {
+            return;
+        }
+        let log = self.logs.entry(format!("clip:table:{table}")).or_default();
+        log.asks_for_end = true;
+        log.asks_for_top = false;
+        log.yields = false;
+        log.window.borrow_mut().end_reveal();
+        if on_table
+            && !matches!(self.mode, ModalMode::VimEdit { .. })
+            && let Some(last) = self.table_row_order.get(table).and_then(|rows| rows.last())
+            && self.focused_row().is_some_and(|(_, row)| row != last)
+        {
+            self.set_focus_id_no_reveal(self.stop_on_arrival(&format!("{table}:row:{last}")));
+        }
+        cx.notify();
+    }
+
     fn scroll_to_end(&mut self, id: &str, cx: &mut Context<Self>) {
         self.region_reveal = None;
+        // This update can bring in the table that it names.
+        if self.table_row_order.contains_key(id) || !self.content_scrolls.contains_key(id) {
+            return self.scroll_table_to_end(id, cx);
+        }
         self.scroll_content_to(id, f32::MAX, cx);
         if let Some(handle) = self.content_scrolls.get(id) {
             handle.scroll_to_bottom();
@@ -4084,8 +4764,8 @@ impl<A: ModalApp> ModalShell<A> {
 
     fn sortable_columns(&self, table: &'static str) -> &[(&'static str, &'static str)] {
         self.active_controls()
-            .find(|c| c.table_id == Some(table) && !c.sortable.is_empty())
-            .map_or(&[], |c| &c.sortable)
+            .find(|c| c.table_id == Some(table) && !c.sortable().is_empty())
+            .map_or(&[], |c| c.sortable())
     }
 
     // Prefer explicit keys. Only a typed command can use a unique heading
@@ -4176,7 +4856,7 @@ impl<A: ModalApp> ModalShell<A> {
             return;
         };
         let book = &self.bounds_book;
-        if !book.is_clipped_by(ctrl.scroll_clip.as_ref(), clip_key) {
+        if !book.is_clipped_by(ctrl.scroll_clip.as_deref(), clip_key) {
             return;
         }
         let Some(clip_rect) = self.bounds_book.get_clip(clip_key) else {
@@ -4189,8 +4869,11 @@ impl<A: ModalApp> ModalShell<A> {
             }
         }
         let mut best: Option<(f32, String)> = None;
+        let of_rows = clip_key.starts_with("clip:table:");
         for c in &self.controls {
-            if !book.is_clipped_by(c.scroll_clip.as_ref(), clip_key) {
+            if of_rows && c.inside.is_some()
+                || !book.is_clipped_by(c.scroll_clip.as_deref(), clip_key)
+            {
                 continue;
             }
             let Some(r) = self.bounds_book.get(c.id.as_str()) else {
@@ -4365,8 +5048,7 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn on_table_row(&self) -> bool {
-        self.focused_control()
-            .is_some_and(|c| c.table_row_key.is_some())
+        self.focused_row().is_some()
     }
 
     fn on_field(&self) -> bool {
@@ -4405,6 +5087,51 @@ impl<A: ModalApp> ModalShell<A> {
         let row = self.focused_control()?;
         self.app
             .on_open_row(row.table_id?, row.table_row_key.as_ref()?)
+    }
+
+    /// Whether the app has its own answer to a fold key on this row.
+    fn fold_row(&mut self, key: Option<char>, cx: &mut Context<Self>) -> bool {
+        let fold = match key {
+            Some('a') => Fold::Toggle,
+            Some('o') => Fold::Open,
+            Some('c') => Fold::Close,
+            _ => return false,
+        };
+        let msg = self.focused_row_control().and_then(|row| {
+            let row = &self.controls[row];
+            let key = row.table_row_key.as_ref()?;
+            self.app.on_fold_row(row.table_id?, key, fold)
+        });
+        let Some(msg) = msg else {
+            return false;
+        };
+        if !self.reveal_hidden_action("fold", cx) && !self.refuse_changed_dialog(cx) {
+            self.set_status(String::new());
+            self.dispatch_app_msg(msg, cx);
+        }
+        true
+    }
+
+    /// What the page does on `n` or `N` when no query typed on it comes first.
+    fn next_result(&self, forward: bool, count: usize) -> Option<A::Msg> {
+        if self.has_typed_search() {
+            return None;
+        }
+        self.app.on_next_match(self.screen, forward, count)
+    }
+
+    fn has_typed_search(&self) -> bool {
+        self.search_screen == Some(self.screen) && !self.last_search.is_empty()
+    }
+
+    /// A query typed here comes before results of the app.
+    fn covers_results(&self) -> bool {
+        let answers = |forward| self.app.on_next_match(self.screen, forward, 1).is_some();
+        self.has_typed_search() && (answers(true) || answers(false))
+    }
+
+    fn has_results(&self) -> bool {
+        self.next_result(true, 1).is_some() || self.next_result(false, 1).is_some()
     }
 
     fn open_focused(&mut self, cx: &mut Context<Self>) {
@@ -4474,7 +5201,7 @@ impl<A: ModalApp> ModalShell<A> {
                     .min_by(|a, b| (a.1.w * a.1.h).total_cmp(&(b.1.w * b.1.h)))
                     .map(|(i, _)| i)
             };
-            let key = match c.table_id {
+            let key = match c.table_id.or(c.row_table()) {
                 Some(table) => SectionKey::Table(table),
                 None => area().map_or(SectionKey::Loose(loose), SectionKey::Area),
             };
@@ -4515,7 +5242,8 @@ impl<A: ModalApp> ModalShell<A> {
         }
         .min(sections.len() - 1);
         if at != Some(next) {
-            let id = sections[next].1.to_owned();
+            let id = sections[next].1;
+            let id = self.entry_beside(id).unwrap_or_else(|| id.to_owned());
             self.go_to(&id, cx);
         }
     }
@@ -4544,8 +5272,7 @@ impl<A: ModalApp> ModalShell<A> {
             }
         };
         if let Some(ctrl) = self.focused_control()
-            && ctrl.table_row_key.is_some()
-            && let Some(handle) = ctrl.table_id.and_then(|id| self.table_scrolls.get(id))
+            && let Some(handle) = ctrl.row_table().and_then(|id| self.table_scrolls.get(id))
             && let Some(clip) = ctrl.scroll_clip.clone()
             && can_move(handle)
         {
@@ -4640,7 +5367,7 @@ impl<A: ModalApp> ModalShell<A> {
                             dx.hypot(dy) as i32
                         })
                     };
-                    peers().min_by_key(near).map(|c| c.region.clone())
+                    peers().min_by_key(near).map(|c| c.region.to_string())
                 })
                 .unwrap_or_else(|| bar.pane.region_target_id().to_owned());
             let after = |c: &RegisteredControl<A::Msg>| {
@@ -4655,7 +5382,7 @@ impl<A: ModalApp> ModalShell<A> {
             let mut ctrl = RegisteredControl::blank(
                 ControlId::new(id),
                 bar.pane,
-                region,
+                region.into(),
                 label.clone(),
                 label.to_lowercase(),
                 YankSpec::navigation_only(),
@@ -4663,7 +5390,7 @@ impl<A: ModalApp> ModalShell<A> {
                     source: bar.id.to_string(),
                 },
             );
-            ctrl.scroll_clip = area.map(content_clip_id);
+            ctrl.scroll_clip = area.map(|area| content_clip_id(area).into());
             self.controls.insert(at, ctrl);
         }
     }
@@ -4787,6 +5514,50 @@ impl<A: ModalApp> ModalShell<A> {
         true
     }
 
+    /// Take this step once the next frame has registered its controls.
+    fn wait_for(&mut self, step: FormStep) {
+        self.pending_step = Some(step);
+        self.step_waits = true;
+    }
+
+    fn cancel_step(&mut self) {
+        self.pending_step = None;
+        if std::mem::take(&mut self.step_waits) && !self.waiting_keys.is_empty() {
+            self.waiting_keys.clear();
+            self.set_status("The focus moved \u{b7} Skipped the keys before that".into());
+        }
+    }
+
+    fn end_wait(&mut self, done: bool, cx: &mut Context<Self>) {
+        self.step_waits = false;
+        if !done && !self.waiting_keys.is_empty() {
+            self.waiting_keys.clear();
+            let why = self.status_msg.clone();
+            self.set_status(format!("{why} \u{b7} Skipped the keys after it"));
+        }
+        cx.notify();
+    }
+
+    /// True when the key has to wait for a step before it.
+    fn queue_key(&mut self, event: &KeyDownEvent) -> bool {
+        let waits = self.step_waits || !self.replays_keys && !self.waiting_keys.is_empty();
+        if waits && !event.is_held {
+            self.waiting_keys.push_back(event.keystroke.clone());
+        }
+        waits
+    }
+
+    fn replay_keys(entity: &WeakEntity<Self>, window: &mut Window, cx: &mut App) {
+        let next = |shell: &mut Self, _: &mut Context<Self>| {
+            let key = (!shell.step_waits).then(|| shell.waiting_keys.pop_front());
+            shell.replays_keys = matches!(key, Some(Some(_)));
+            key.flatten()
+        };
+        while let Ok(Some(key)) = entity.update(cx, next) {
+            window.dispatch_keystroke(key, cx);
+        }
+    }
+
     fn finish_step(&mut self, step: FormStep, cx: &mut Context<Self>) {
         let (origin, index, backwards) = match step {
             FormStep::Submit => {
@@ -4801,6 +5572,24 @@ impl<A: ModalApp> ModalShell<A> {
                 index,
                 backwards,
             } => (origin, index, backwards),
+            FormStep::Restore { again, .. } => {
+                let entity = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = entity.update(cx, |shell, cx| {
+                        let done = shell.step_history(again, false, cx);
+                        shell.end_wait(done, cx);
+                    });
+                });
+                return;
+            }
+            FormStep::Type => {
+                let done = self.type_in_some_field(cx);
+                return self.end_wait(done, cx);
+            }
+            FormStep::Visit(visit) => {
+                let done = self.finish_visit(visit, cx);
+                return self.end_wait(done, cx);
+            }
         };
         if !self.can_focus_control() || self.focused_id != origin {
             return;
@@ -4817,7 +5606,12 @@ impl<A: ModalApp> ModalShell<A> {
         } else {
             (index + usize::from(at.is_some())) % n
         };
-        self.focus_form_target(self.stop_on_arrival(stops[next].id.as_str()), cx);
+        let table = stops[next].row_table();
+        let own = self.focused_control().and_then(|c| c.row_table());
+        let way_in = table.filter(|_| table != own);
+        let way_in = way_in.and_then(|table| self.way_into(table));
+        let next = way_in.unwrap_or(stops[next]).id.as_str();
+        self.focus_form_target(self.stop_on_arrival(next), cx);
     }
 
     fn submit_control(&self) -> Option<&RegisteredControl<A::Msg>> {
@@ -4854,15 +5648,34 @@ impl<A: ModalApp> ModalShell<A> {
         cx.notify();
     }
 
-    /// Visit the next field in the form that `wanted` picks, wrapping at the
-    /// end so a jump from the buttons still reaches the first one.
-    fn visit_field(
-        &mut self,
-        backwards: bool,
-        wanted: fn(&RegisteredControl<A::Msg>) -> bool,
-        none: &str,
-        cx: &mut Context<Self>,
-    ) {
+    /// Go to the next field of the form that has a problem or is empty,
+    /// wrapping at the end so a jump from the buttons still reaches the first.
+    fn visit_field(&mut self, visit: FieldVisit, cx: &mut Context<Self>) {
+        if self.has_undrawn_rows() {
+            self.wait_for(FormStep::Visit(visit));
+            cx.notify();
+        } else {
+            self.finish_visit(visit, cx);
+        }
+    }
+
+    fn finish_visit(&mut self, visit: FieldVisit, cx: &mut Context<Self>) -> bool {
+        let FieldVisit {
+            backwards,
+            is_problem,
+        } = visit;
+        let wanted = |c: &RegisteredControl<A::Msg>| {
+            if is_problem {
+                c.marks.error.is_some()
+            } else {
+                c.marks.missing
+            }
+        };
+        let none = if is_problem {
+            "No errors"
+        } else {
+            "No required field is empty"
+        };
         let stops = self.form_stops();
         let n = stops.len();
         let at = stops.iter().position(|c| c.id.as_str() == self.focused_id);
@@ -4882,6 +5695,7 @@ impl<A: ModalApp> ModalShell<A> {
         } else {
             self.set_status(none.into());
         }
+        next.is_some()
     }
 
     fn note_field(&mut self) {
@@ -4909,12 +5723,26 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn type_in_last_field(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.field_for_typing() {
-            self.set_focus_id_no_reveal(id);
-            self.enter_vim_field(Some("i"), cx);
+        let last = match self.overlays.top() {
+            Some(layer) => &layer.spec.last_field,
+            None => &self.last_field,
+        };
+        if self.locate(last).is_none() && self.has_undrawn_rows() {
+            self.wait_for(FormStep::Type);
+            cx.notify();
         } else {
-            self.set_status("No field here".into());
+            self.type_in_some_field(cx);
         }
+    }
+
+    fn type_in_some_field(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.field_for_typing() else {
+            self.set_status("No field here".into());
+            return false;
+        };
+        self.set_focus_id_no_reveal(id);
+        self.enter_vim_field(Some("i"), cx);
+        true
     }
 
     fn entry_keys(&self) -> Option<&'static str> {
@@ -4932,7 +5760,7 @@ impl<A: ModalApp> ModalShell<A> {
             self.enter_vim_field(self.entry_keys(), cx);
             true
         } else {
-            self.reveal_focused_in_scroll();
+            self.reveal_focused_in_scroll(cx);
             cx.notify();
             false
         }
@@ -4956,7 +5784,7 @@ impl<A: ModalApp> ModalShell<A> {
         // in Insert would otherwise repeat as a deletion in Vim Normal.
         self.retire_press();
         self.note_field();
-        self.reveal_focused_in_scroll();
+        self.reveal_focused_in_scroll(cx);
         let sub = ent.update(cx, |s, _| {
             s.enter_edit(enter_cmd);
             s.submode()
@@ -4991,7 +5819,10 @@ impl<A: ModalApp> ModalShell<A> {
     fn table_hidden_by_filter(&self) -> Option<&'static str> {
         self.focused_table().filter(|table| {
             self.table_filters.contains_key(table)
-                && self.table_row_order.get(table).is_some_and(Vec::is_empty)
+                && self
+                    .table_row_order
+                    .get(table)
+                    .is_some_and(|rows| rows.is_empty())
         })
     }
 
@@ -5034,7 +5865,7 @@ impl<A: ModalApp> ModalShell<A> {
         };
         let total = marked.len();
         let here = self.table_row_order.get(table).map_or(0, |rows| {
-            rows.iter().filter(|(key, _)| marked.contains(key)).count()
+            rows.iter().filter(|key| marked.contains(key)).count()
         });
         if here < total {
             format!("{total} marked in total · {here} in filter")
@@ -5049,15 +5880,15 @@ impl<A: ModalApp> ModalShell<A> {
         let Some(ctrl) = self.focused_control().cloned() else {
             return;
         };
-        if let (Some(tid), Some(row_key)) = (ctrl.table_id, ctrl.table_row_key) {
+        let turns = matches!(ctrl.kind, TargetKind::Toggle | TargetKind::Choice);
+        let row = self
+            .focused_row()
+            .map(|(table, key)| (table, key.to_owned()));
+        if let Some((tid, row_key)) = row.filter(|_| !turns) {
             if self.reveal_hidden_action("mark", cx) {
                 return;
             }
-            let valid: Vec<String> = self
-                .table_row_order
-                .get(tid)
-                .map(|v| v.iter().map(|(k, _)| k.clone()).collect())
-                .unwrap_or_default();
+            let valid = self.table_row_order.get(tid).cloned().unwrap_or_default();
             self.change_marks(tid, |marks| {
                 marks.toggle(&row_key, &valid);
             });
@@ -5065,7 +5896,7 @@ impl<A: ModalApp> ModalShell<A> {
             cx.notify();
             return;
         }
-        if matches!(ctrl.kind, TargetKind::Toggle | TargetKind::Choice) {
+        if turns {
             self.activate_focused(cx);
         }
     }
@@ -5079,8 +5910,8 @@ impl<A: ModalApp> ModalShell<A> {
             let rows = self.table_row_order.get(table)?;
             Some(
                 rows.iter()
-                    .filter(|(id, _)| marks.contains(id))
-                    .map(|(id, _)| id.clone())
+                    .filter(|id| marks.contains(id))
+                    .cloned()
                     .collect(),
             )
         });
@@ -5112,22 +5943,11 @@ impl<A: ModalApp> ModalShell<A> {
         // 1. Visual range yank (in view order)
         if matches!(self.mode, ModalMode::UiVisual { .. }) {
             let vkeys = self.current_visual_keys();
-            if let Some(tid) = self.active_table_id() {
-                if let Some(hook) = self.table_yank_hooks.get(tid).cloned()
-                    && let Some(composed) = hook(&vkeys)
-                {
-                    self.yank_payload(&composed, cx);
-                } else if let Some(order) = self.table_row_order.get(tid) {
-                    let payloads: Vec<YankPayload> = order
-                        .iter()
-                        .filter(|(k, _)| vkeys.contains(k))
-                        .map(|(_, p)| p.clone())
-                        .collect();
-                    if !payloads.is_empty() {
-                        let composed = YankPayload::compose_lines(&payloads);
-                        self.yank_payload(&composed, cx);
-                    }
-                }
+            if let Some(tid) = self.active_table_id()
+                && let Some(hook) = self.table_yank_hooks.get(tid).cloned()
+                && let Some(composed) = hook(&vkeys)
+            {
+                self.yank_payload(&composed, cx);
             }
             self.end_range();
             cx.notify();
@@ -5149,34 +5969,24 @@ impl<A: ModalApp> ModalShell<A> {
             && !sel.is_empty()
             && let Some(order) = self.table_row_order.get(tid)
         {
-            let keys: Vec<String> = order
-                .iter()
-                .filter(|(k, _)| sel.contains(k))
-                .map(|(k, _)| k.clone())
-                .collect();
-            if !keys.is_empty() {
-                if let Some(hook) = self.table_yank_hooks.get(tid).cloned()
-                    && let Some(composed) = hook(&keys)
-                {
-                    self.yank_payload(&composed, cx);
-                    return;
-                }
-                let payloads: Vec<YankPayload> = order
-                    .iter()
-                    .filter(|(k, _)| sel.contains(k))
-                    .map(|(_, p)| p.clone())
-                    .collect();
-                let composed = YankPayload::compose_lines(&payloads);
+            let keys: Vec<String> = order.iter().filter(|k| sel.contains(k)).cloned().collect();
+            if let Some(hook) = self.table_yank_hooks.get(tid).cloned()
+                && let Some(composed) = hook(&keys)
+            {
                 self.yank_payload(&composed, cx);
                 return;
             }
         }
         // 4. Single focused control canonical yank
         if let Some(ctrl) = self.focused_control().cloned()
-            && let Some(p) = ctrl.yank.as_payload()
+            && let Some(payload) = ctrl.yank.as_payload().cloned().or_else(|| {
+                // The focus can reach a row before the row is drawn.
+                let hook = self.table_yank_hooks.get(ctrl.table_id?)?;
+                hook(&[ctrl.table_row_key.clone()?])
+            })
             && !self.reveal_hidden_action("copy", cx)
         {
-            self.yank_payload(p, cx);
+            self.yank_payload(&payload, cx);
         }
     }
 
@@ -5607,7 +6417,10 @@ impl<A: ModalApp> ModalShell<A> {
                     .filter(|c| c.table_id == Some(tid) && c.table_row_key.is_some())
                     .map(|row| (tid, row.id.as_str().to_owned()));
                 let correcting = self.table_filters.contains_key(tid)
-                    && self.table_row_order.get(tid).is_some_and(Vec::is_empty);
+                    && self
+                        .table_row_order
+                        .get(tid)
+                        .is_some_and(|rows| rows.is_empty());
                 if row.is_some() || !correcting {
                     self.filter_origin = row;
                 }
@@ -5765,6 +6578,7 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     fn start_local_leader(&mut self) {
+        self.range_behind = self.range_anchor().map(Some);
         // Keep the displayed command and its message together. A worker may
         // replace the binding between the prefix and the second key.
         self.pending_local = Some(
@@ -5994,6 +6808,9 @@ impl<A: ModalApp> ModalShell<A> {
         // explicitly re-enable propagation so GPUI dispatches them through the
         // paint-phase EntityInputHandler.
         cx.stop_propagation();
+        if self.queue_key(event) {
+            return;
+        }
         let ks = &event.keystroke;
         let raw = ks.key.as_str();
 
@@ -6044,6 +6861,14 @@ impl<A: ModalApp> ModalShell<A> {
         }
 
         self.region_reveal = None;
+        if let Some(table) = self.focused_control().and_then(|c| c.row_table()) {
+            let own = format!("clip:table:{table}");
+            // The focus can be on a row that no frame has scrolled to yet.
+            let log = self.logs.get(&own);
+            self.focus_restored |=
+                log.is_some_and(|log| log.window.borrow_mut().take_new().is_some());
+            self.end_reveal(&own);
+        }
         if self.feedback.is_some() && self.handle_feedback_key(ks, cx) {
             return;
         }
@@ -6209,6 +7034,7 @@ impl<A: ModalApp> ModalShell<A> {
                     });
                     if !query.trim().is_empty() {
                         self.last_search = query;
+                        self.search_screen = self.overlays.is_empty().then_some(self.screen);
                     }
                     self.mode = self.rest_mode();
                 }
@@ -6260,7 +7086,7 @@ impl<A: ModalApp> ModalShell<A> {
         // overlay isolation so VimField inputs inside CustomModal receive 'q' and all text!)
         if let ModalMode::VimEdit { submode } = self.mode {
             if let Some(entity) = self.active_vim_entity() {
-                self.reveal_focused_in_scroll();
+                self.reveal_focused_in_scroll(cx);
                 let coupling = self.ux.field_coupling;
                 // Insert takes literal clipboard text. Vim Normal and Visual
                 // still own register commands and block selection.
@@ -6316,10 +7142,15 @@ impl<A: ModalApp> ModalShell<A> {
                 return;
             }
             let steps = count.unwrap_or(1);
-            if let Some(prefix) = self.range_prefix.take() {
+            let prefix = self.range_prefix.take();
+            if prefix == Some('z') && self.fold_row(ch, cx) {
+                cx.notify();
+                return;
+            }
+            if let Some(prefix) = prefix.filter(|prefix| *prefix != 'z') {
                 let rows = self.active_table_id().and_then(|table| {
                     let rows = self.table_row_order.get(table)?;
-                    Some((table, rows.first()?.0.clone(), rows.last()?.0.clone()))
+                    Some((table, rows.first()?.clone(), rows.last()?.clone()))
                 });
                 if let Some((table, first, last)) = rows {
                     match (prefix, ch) {
@@ -6348,7 +7179,7 @@ impl<A: ModalApp> ModalShell<A> {
             }
             match (raw, ch) {
                 ("escape", _) | (_, Some('v' | 'V')) => self.end_range(),
-                (_, Some(key @ ('g' | 'i'))) => self.range_prefix = Some(key),
+                (_, Some(key @ ('g' | 'i' | 'z'))) => self.range_prefix = Some(key),
                 (_, Some('o')) => {
                     if let Some(RangeEnds {
                         table,
@@ -6386,13 +7217,17 @@ impl<A: ModalApp> ModalShell<A> {
                 }
                 (_, Some('G')) => {
                     if let Some(ends) = self.range_ends()
-                        && let Some((last, _)) =
+                        && let Some(last) =
                             self.table_row_order.get(ends.table).and_then(|r| r.last())
                     {
                         let cursor = last.clone();
                         self.select_range(&RangeEnds { cursor, ..ends }, cx);
                     }
                 }
+                (_, Some(',')) if !self.overlays.is_empty() => {
+                    self.set_status(PAGE_COMMANDS_WAIT.into());
+                }
+                (_, Some(',')) => self.start_local_leader(),
                 (_, Some('y')) => self.yank_focused_or_selection(cx),
                 (_, Some('d')) => {
                     let vkeys = self.current_visual_keys();
@@ -6478,6 +7313,11 @@ impl<A: ModalApp> ModalShell<A> {
                         self.handle_leader_key(path, &tok, cx);
                     }
                 }
+                PendingUiChord::LocalLeader(_) if self.range_behind.is_some() => {
+                    let behind = self.range_behind.flatten();
+                    self.finish_range_command(behind, ch, cx);
+                    self.range_behind = None;
+                }
                 PendingUiChord::LocalLeader(_) => {
                     let commands = self.pending_local.take();
                     self.mode = self.rest_mode();
@@ -6537,12 +7377,12 @@ impl<A: ModalApp> ModalShell<A> {
                     self.mode = self.rest_mode();
                     let back = chord == PendingUiChord::BracketPrev;
                     match ch {
-                        Some('e') => {
-                            self.visit_field(back, |c| c.marks.error.is_some(), "No errors", cx);
-                        }
-                        Some('r') => {
-                            let none = "No required field is empty";
-                            self.visit_field(back, |c| c.marks.missing, none, cx);
+                        Some(key @ ('e' | 'r')) => {
+                            let visit = FieldVisit {
+                                backwards: back,
+                                is_problem: key == 'e',
+                            };
+                            self.visit_field(visit, cx);
                         }
                         Some('m') => self.visit_mark(back, cx),
                         _ => {}
@@ -6558,8 +7398,10 @@ impl<A: ModalApp> ModalShell<A> {
                     };
                     if let Some(al) = align
                         && let Some(ctrl) = self.focused_control()
-                        && let (Some(tid), Some(clip_id)) =
-                            (ctrl.table_id, ctrl.scroll_clip.as_deref())
+                        && let (Some(tid), Some(clip_id)) = (
+                            ctrl.table_id.or(ctrl.row_table()),
+                            ctrl.scroll_clip.as_deref(),
+                        )
                         && let (Some(handle), Some(rect), Some(clip)) = (
                             self.table_scrolls.get(tid),
                             self.bounds_book.get(ctrl.id.as_str()),
@@ -6578,7 +7420,14 @@ impl<A: ModalApp> ModalShell<A> {
                         );
                         handle.set_offset(point(handle.offset().x, px(next_y)));
                     } else if matches!(ch, Some('a' | 'o' | 'c')) {
-                        self.activate_focused(cx);
+                        if self.focused_row_index().is_none()
+                            && let Some(row) = self.focused_row_control()
+                        {
+                            self.set_focus_id(self.controls[row].id.to_string(), cx);
+                        }
+                        if !self.fold_row(ch, cx) {
+                            self.activate_focused(cx);
+                        }
                     }
                 }
                 PendingUiChord::Yank => {
@@ -6644,7 +7493,9 @@ impl<A: ModalApp> ModalShell<A> {
                 "f" => self.page_scroll_or_move(0.9, Dir2D::Down, 12, cx),
                 "b" => self.page_scroll_or_move(-0.9, Dir2D::Up, 12, cx),
                 "p" => self.open_command_palette(cx),
-                "r" => self.redo(cx),
+                "r" => {
+                    self.redo(true, cx);
+                }
                 "a" | "x" if self.reveal_hidden_action("step", cx) => {}
                 "a" => self.step_value(times as isize, cx),
                 "x" => self.step_value(-(times as isize), cx),
@@ -6662,7 +7513,9 @@ impl<A: ModalApp> ModalShell<A> {
                 self.mode = self.rest_mode();
                 if count.is_some() {
                     // Esc takes back the number and nothing else.
-                } else if self.part.column().is_some() {
+                } else if self.part.column().is_some()
+                    || self.focused_control().is_some_and(|c| c.inside.is_some())
+                {
                     self.go_to_edge_part(false, cx);
                 } else if self.undo_empty_filter(cx) {
                 } else if in_dialog {
@@ -6691,7 +7544,7 @@ impl<A: ModalApp> ModalShell<A> {
             }
             ("space", _) | (_, Some(' ')) => self.start_leader(),
             (_, Some(',')) if in_dialog => {
-                self.set_status("Page commands wait until you close this".into());
+                self.set_status(PAGE_COMMANDS_WAIT.into());
             }
             (_, Some(',')) => self.start_local_leader(),
             (_, Some(';')) => {
@@ -6777,7 +7630,9 @@ impl<A: ModalApp> ModalShell<A> {
             (_, Some('J')) => self.scroll_around(Dir2D::Down, times, cx),
             (_, Some('K')) => self.scroll_around(Dir2D::Up, times, cx),
             (_, Some('L')) => self.scroll_around(Dir2D::Right, times, cx),
-            (_, Some('u')) => self.undo(cx),
+            (_, Some('u')) => {
+                self.undo(true, cx);
+            }
             (_, Some('X')) => self.clear_marks(),
             ("enter" | "return", _) => self.activate_focused(cx),
             (_, Some('o')) if !self.on_field() => self.open_focused(cx),
@@ -6790,7 +7645,7 @@ impl<A: ModalApp> ModalShell<A> {
                 self.start_hints(act, cx);
             }
             (_, Some('x')) => self.toggle_mark_or_control(cx),
-            (_, Some('V' | 'v')) => self.begin_range(),
+            (_, Some('V' | 'v')) => self.begin_range(cx),
             (_, Some(c @ ('e' | 'i' | 'a' | 'A' | 'I' | 'o' | 'O'))) => {
                 if let Some(ctrl) = self.focused_control() {
                     if matches!(ctrl.kind, TargetKind::VimField { .. }) {
@@ -6826,8 +7681,14 @@ impl<A: ModalApp> ModalShell<A> {
             (_, Some('?')) => self.open_help_overlay(cx),
             (_, Some(':')) if !in_dialog => self.edit_command_line(String::new()),
             (_, Some(next @ ('n' | 'N'))) => {
-                let q = self.last_search.clone();
-                self.jump_search(&q, next == 'n', true, cx);
+                let forward = next == 'n';
+                if !in_dialog && let Some(msg) = self.next_result(forward, times) {
+                    self.set_status(String::new());
+                    self.dispatch_app_msg(msg, cx);
+                } else {
+                    let q = self.last_search.clone();
+                    self.jump_search(&q, forward, true, cx);
+                }
             }
             _ => {}
         }
@@ -6902,6 +7763,7 @@ impl<A: ModalApp> ModalShell<A> {
                 && let Some(clip_id) = ctrl.scroll_clip.as_deref()
                 && !self.bounds_book.is_visible(&self.focused_id)
                 && self.text_caret_bounds().is_none()
+                && (ctrl.inside.is_none() || !matches!(self.mode, ModalMode::VimEdit { .. }))
             {
                 let any_visible_in_clip = ctrl.table_id.is_some()
                     || self.controls.iter().any(|c| {
@@ -6980,7 +7842,7 @@ impl<A: ModalApp> ModalShell<A> {
         }
         // Full-layer check on EVERY layer (base AND overlay): all non-clipped controls + non-virtualized rows!
         let active_layer_only = !self.overlays.is_empty();
-        for ctrl in &self.controls {
+        for ctrl in self.controls.iter().filter(|c| c.drawn) {
             if active_layer_only && ctrl.pane != PaneId::Overlay {
                 continue;
             }
@@ -7015,7 +7877,7 @@ impl<A: ModalApp> ModalShell<A> {
             let mut first_vis: Option<usize> = None;
             let mut last_vis: Option<usize> = None;
             let mut visible_rows = 0usize;
-            for (i, (key, _)) in rows.iter().enumerate() {
+            for (i, key) in rows.iter().enumerate() {
                 let row_id = format!("{tid}:row:{key}");
                 if self.bounds_book.is_visible(&row_id) {
                     visible_rows += 1;
@@ -7268,8 +8130,75 @@ impl<A: ModalApp> ModalShell<A> {
                 format!("{} · Backspace", Self::match_count(n))
             }
             ModalMode::Hint(_) if self.status_msg.is_empty() => "Type a tag · Esc to exit".into(),
-            _ => self.context_status(),
+            _ => self.status_with_note(),
         }
+    }
+
+    fn status_with_note(&self) -> String {
+        let status = self.context_status();
+        let Some(note) = self.table_note() else {
+            return status;
+        };
+        if status.is_empty() {
+            note
+        } else if self.shows_key_hints() || self.range_anchor().is_some() {
+            format!("{note} · {status}")
+        } else {
+            format!("{status} · {note}")
+        }
+    }
+
+    /// What a table without a position line has to say about its open range or
+    /// filter.
+    fn table_note(&self) -> Option<String> {
+        let hides_position = |table: &&'static str| {
+            let state = self.logs.get(&format!("clip:table:{table}"));
+            state.is_some_and(|state| state.hides_position)
+        };
+        let mut parts = Vec::new();
+        let active = self.active_table_id().filter(hides_position);
+        if self.range_anchor().is_some() {
+            let (marked, hidden) = self.marks_in_view(active?);
+            parts.push(format!("Range {}", self.current_visual_keys().len()));
+            parts.extend((marked > 0).then(|| format!("{marked} marked")));
+            parts.extend((hidden > 0).then(|| format!("{hidden} hidden")));
+            return Some(parts.join(" · "));
+        }
+        let is_filtered = |table: &&'static str| self.table_filters.contains_key(table);
+        let below = self.overlays.is_empty().then_some(&self.table_row_order);
+        let below = below.into_iter().flat_map(HashMap::keys).copied();
+        let table = active.filter(is_filtered).or_else(|| {
+            let shown = below.filter(hides_position);
+            shown.filter(is_filtered).min()
+        })?;
+        let query = format!("`{}`", self.table_filters[table]);
+        if !self.status_msg.contains(&query) {
+            parts.push(format!("Filter {query}"));
+        }
+        parts.push(match self.table_row_order.get(table)?.len() {
+            0 if self.table_hidden_by_filter() == Some(table) => {
+                "No matches · Esc clear filter".into()
+            }
+            0 => "No matches · :filter clear".into(),
+            1 => "1 row matches".into(),
+            rows => format!("{rows} rows match"),
+        });
+        parts.extend(match self.marks_in_view(table).1 {
+            0 => None,
+            1 => Some("1 mark hidden".into()),
+            hidden => Some(format!("{hidden} marks hidden")),
+        });
+        Some(parts.join(" · "))
+    }
+
+    /// How many marks are on rows in the current filter, and how many not.
+    fn marks_in_view(&self, table: &str) -> (usize, usize) {
+        let marks = self.table_selections.get(table);
+        let rows = self.table_row_order.get(table);
+        marks.zip(rows).map_or((0, 0), |(marks, rows)| {
+            let here = rows.iter().filter(|key| marks.contains(key)).count();
+            (here, marks.len() - here)
+        })
     }
 
     fn context_status(&self) -> String {
@@ -7347,7 +8276,7 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                     hints.extend(other_open.as_deref());
                     hints.push("v range");
-                    if !c.parts.is_empty() {
+                    if !c.parts().is_empty() {
                         hints.push("w/b along the row");
                     }
                 }
@@ -7377,6 +8306,9 @@ impl<A: ModalApp> ModalShell<A> {
             hints.push("Esc close");
         } else if self.part.column().is_none() && self.app.on_back(self.screen).is_some() {
             hints.push("Esc back");
+        }
+        if self.overlays.is_empty() && self.has_results() {
+            hints.push("n/N next result");
         }
         hints.push("Ctrl+t text mode");
         if self.feedback.is_some() {
@@ -7567,7 +8499,7 @@ impl<A: ModalApp> ModalShell<A> {
                     .rev()
                     .zip(commands.hidden().iter().rev())
                 {
-                    ctrl.scroll_clip = Some(content_clip_id(&clip));
+                    ctrl.scroll_clip = Some(content_clip_id(&clip).into());
                     ctrl.on_activate = Some(cmd.msg.clone());
                 }
                 self.content_scrolls.insert(clip.clone(), scroll.clone());
@@ -8392,8 +9324,7 @@ impl<A: ModalApp> ModalShell<A> {
                 // Build a real UiFrame scoped to PaneId::Overlay so app controls get hints, focus, vim/table state, and bounds checks!
                 let mut modal_controls: Vec<RegisteredControl<A::Msg>> = Vec::new();
                 let mut modal_errors: Vec<FrameError> = Vec::new();
-                let mut modal_order: HashMap<&'static str, Vec<(String, YankPayload)>> =
-                    HashMap::new();
+                let mut modal_order: HashMap<&'static str, Rc<[String]>> = HashMap::new();
                 let mut modal_yank_hooks: HashMap<&'static str, YankSelectionHook> = HashMap::new();
                 let active_search = match &self.mode {
                     _ if !top => String::new(),
@@ -8443,11 +9374,18 @@ impl<A: ModalApp> ModalShell<A> {
                         table_filters: &self.table_filters,
                         current_rows: &self.current_rows,
                         empty_filter_escape: self.empty_filter_escape,
+                        refiltered: self.refiltered,
+                        wanted: self.wanted_controls(),
+                        search_origin: self.search_origin(),
+                        registers_all: self.looks_for_field(),
                         table_scrolls: &mut self.table_scrolls,
                         content_scrolls: &mut self.content_scrolls,
                         vim_fields: &ov.spec.vim_fields,
                         cell_editor: self.cell_editor.clone(),
                         visual_ids: self.last_rendered_visual_ids.iter().cloned().collect(),
+                        open_range: self
+                            .range_table
+                            .map(|table| (table, self.last_rendered_visual_ids.as_slice())),
                         unnamed_register: read_unnamed_register(&self.register_store)
                             .unwrap_or_default(),
                         app_cx: cx,
@@ -8474,7 +9412,7 @@ impl<A: ModalApp> ModalShell<A> {
                 let own_scroll = overlay_content_scrolls.len() > scrolls_before;
                 if own_scroll {
                     for ctrl in &mut modal_controls {
-                        ctrl.scroll_clip.take_if(|clip| *clip == body_clip);
+                        ctrl.scroll_clip.take_if(|clip| **clip == *body_clip);
                     }
                 }
                 self.controls.extend(modal_controls);
@@ -8800,6 +9738,10 @@ impl<A: ModalApp> ModalShell<A> {
                     if self.has_capture() {
                         navigation.push(("Space c".into(), "Resume capture mode after Esc".into()));
                     }
+                    if self.overlays.frames().len() == 1 && self.has_results() {
+                        let what = "Go to the next or previous result on this page";
+                        navigation.insert(0, ("n N".into(), what.into()));
+                    }
                     if self.feedback.is_some() {
                         navigation.insert(0, ("F8".into(), "Pin feedback to this view".into()));
                     }
@@ -9024,22 +9966,23 @@ impl<A: ModalApp> Render for ModalShell<A> {
             }
         });
 
-        let previous_index = self.focused_row_index();
-        let range_origin = if let ModalMode::UiVisual { anchor } = self.mode {
-            self.active_table_id().and_then(|id| {
-                let (key, _) = self.table_row_order.get(id)?.get(anchor)?;
-                Some((id, key.clone()))
-            })
-        } else {
-            None
-        };
+        let previous_index = self.row_around_focus();
+        let range_origin = self.range_anchor().and_then(|anchor| {
+            let id = self.active_table_id()?;
+            let key = self.table_row_order.get(id)?.get(anchor)?;
+            Some((id, key.clone()))
+        });
         // Paint the range on the same keys even when this layout changes their order.
         let visual_vec = self.current_visual_keys();
+        self.range_table = (!visual_vec.is_empty())
+            .then(|| self.active_table_id())
+            .flatten();
         self.last_rendered_visual_ids = visual_vec.clone();
         let visual_ids: HashSet<String> = visual_vec.into_iter().collect();
         // Remember the table across a change in its rows, whether caused
         // by a filter, a dialog, or a worker removing a row.
         let row_table = self.row_destination();
+        let focused_key = self.focused_row().map(|(_, key)| key.to_owned());
         // Hold the old callback until we know whether the new layout
         // still has that field or the same editable row and column.
         let outgoing_edit = self.edited();
@@ -9263,7 +10206,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let mut requested_vim_fields: Vec<(String, String, bool)> = Vec::new();
         let mut requested_tables: Vec<&'static str> = Vec::new();
         let mut requested_content_scrolls: Vec<MountedScroll> = Vec::new();
-        let mut new_table_order: HashMap<&'static str, Vec<(String, YankPayload)>> = HashMap::new();
+        let mut new_table_order: HashMap<&'static str, Rc<[String]>> = HashMap::new();
         let mut new_table_yank_hooks: HashMap<&'static str, YankSelectionHook> = HashMap::new();
         let mut base_controls: Vec<RegisteredControl<A::Msg>> = toolbar_controls;
         let mut frame_errors: Vec<FrameError> = Vec::new();
@@ -9313,11 +10256,18 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 table_filters: &self.table_filters,
                 current_rows: &self.current_rows,
                 empty_filter_escape: self.empty_filter_escape,
+                refiltered: self.refiltered,
+                wanted: self.wanted_controls(),
+                search_origin: self.search_origin(),
+                registers_all: self.looks_for_field(),
                 table_scrolls: &mut self.table_scrolls,
                 content_scrolls: &mut self.content_scrolls,
                 vim_fields: &self.vim_fields,
                 cell_editor: self.cell_editor.clone(),
                 visual_ids,
+                open_range: self
+                    .range_table
+                    .map(|table| (table, self.last_rendered_visual_ids.as_slice())),
                 unnamed_register: read_unnamed_register(&self.register_store).unwrap_or_default(),
                 app_cx: cx,
             };
@@ -9413,12 +10363,13 @@ impl<A: ModalApp> Render for ModalShell<A> {
         }
 
         // Initialize newly requested editors and table selections
-        need_refresh |= Self::sync_fields(
+        let (changed, mut mounted) = Self::sync_fields(
             &mut self.vim_fields,
             requested_vim_fields,
             &self.register_store,
             cx,
         );
+        need_refresh |= changed;
         for tid in requested_tables {
             self.table_selections.entry(tid).or_default();
         }
@@ -9515,15 +10466,17 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 &mut overlay_content_scrolls,
                 cx,
             ));
-            if Self::sync_fields(
+            let (changed, new) = Self::sync_fields(
                 &mut ov.spec.vim_fields,
                 overlay_vim_fields,
                 &self.register_store,
                 cx,
-            ) {
+            );
+            if changed || new {
                 self.overlays.replace(&ov.id, ov.spec);
-                need_refresh = true;
             }
+            need_refresh |= changed;
+            mounted |= new;
         }
         for tid in overlay_tables {
             self.table_selections.entry(tid).or_default();
@@ -9545,6 +10498,13 @@ impl<A: ModalApp> Render for ModalShell<A> {
             self.fall_back_to_close(cx);
             need_refresh = true;
         }
+        let leads: Vec<_> = (self.logs.values_mut())
+            .filter_map(|log| log.lead.take())
+            .collect();
+        for stop in leads {
+            self.set_focus_id_no_reveal(stop);
+        }
+        self.settle_reveals();
         need_refresh |= self.settle_part();
         self.settle_value();
         need_refresh |= self.reconcile_range(range_origin);
@@ -9570,17 +10530,17 @@ impl<A: ModalApp> Render for ModalShell<A> {
             need_refresh = true;
         }
         if let Some(control) = self.focused_control()
-            && (control.pane != self.active_pane || control.region != self.active_region)
+            && (control.pane != self.active_pane || *control.region != *self.active_region)
         {
             self.set_focus_id_no_reveal(self.focus_stop());
             need_refresh = true;
         }
 
-        if let Some(pending) = self.pending_vim_field.take()
-            && pending.layer.as_ref() == self.overlays.top().map(|f| &f.id)
-            && self.try_enter_vim_field_by_id(&pending.id, pending.click, cx)
-        {
-            if pending.insert {
+        if let Some(pending) = self.pending_vim_field.take() {
+            if pending.layer.as_ref() == self.overlays.top().map(|f| &f.id)
+                && self.try_enter_vim_field_by_id(&pending.id, pending.click, cx)
+                && pending.insert
+            {
                 self.start_vim_edit(Some(TYPE_AT_END), cx);
             }
             need_refresh = true;
@@ -9598,6 +10558,10 @@ impl<A: ModalApp> Render for ModalShell<A> {
             need_refresh = true;
         }
 
+        if !self.step_waits && !self.waiting_keys.is_empty() && !self.replays_keys {
+            let entity = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| Self::replay_keys(&entity, window, cx));
+        }
         if let Some(step) = self.pending_step.take() {
             self.finish_step(step, cx);
             need_refresh = true;
@@ -9639,25 +10603,35 @@ impl<A: ModalApp> Render for ModalShell<A> {
             .is_some_and(|id| !self.table_row_order.contains_key(id))
             || (self.focus_restored
                 && self.focused_control().is_some_and(|c| {
-                    c.table_row_key.is_some() || matches!(c.kind, TargetKind::TableAction { .. })
+                    c.row_table().is_some() || matches!(c.kind, TargetKind::TableAction { .. })
                 }))
         {
             self.return_table = None;
         }
-        let empty_table =
-            row_table.filter(|id| self.table_row_order.get(id).is_some_and(Vec::is_empty));
+        let empty_table = row_table.filter(|id| {
+            self.table_row_order
+                .get(id)
+                .is_some_and(|rows| rows.is_empty())
+        });
         // When a row leaves on its own, stay beside it. A typed filter is a
         // new list and starts at its first result.
         let neighbor = row_table
             .filter(|id| refiltered != Some(*id))
             .and_then(|id| {
-                let key = self.focused_id.strip_prefix(&format!("{id}:row:"))?;
+                let key = focused_key
+                    .as_deref()
+                    .or_else(|| self.focused_id.strip_prefix(&format!("{id}:row:")))?;
                 let rows: Vec<&str> = previous_rows
                     .get(id)
-                    .map(|rows| rows.iter().map(|(k, _)| k.as_str()).collect())
+                    .map(|rows| rows.iter().map(String::as_str).collect())
                     .filter(|rows: &Vec<&str>| rows.contains(&key))
                     .unwrap_or_else(|| restored_rows.iter().map(String::as_str).collect());
                 let at = rows.iter().position(|k| *k == key)?;
+                let mut own = self.controls.iter().filter(|c| c.table_id == Some(id));
+                let same = own.find(|c| c.table_row_key.as_deref() == Some(key));
+                if same.is_some() {
+                    return same;
+                }
                 let mounted: HashMap<&str, &RegisteredControl<A::Msg>> = self
                     .controls
                     .iter()
@@ -9669,7 +10643,8 @@ impl<A: ModalApp> Render for ModalShell<A> {
                     .chain(rows[..at].iter().rev())
                     .find_map(|k| mounted.get(k).copied())
             });
-        let result = neighbor.or_else(|| {
+        let way_in = || row_table.and_then(|table| self.way_into(table));
+        let result = neighbor.or_else(way_in).or_else(|| {
             row_table
                 .and_then(|id| {
                     self.controls
@@ -9688,6 +10663,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         let restore =
             self.return_table.is_some() && result.is_some_and(|c| c.id.as_str() != self.focused_id);
         let lost = self.focused_control().is_none();
+        let mut came_back = false;
         let replacement = if lost && !overlay_open && !self.focused_id.is_empty() {
             let column = self
                 .last_columns
@@ -9724,6 +10700,10 @@ impl<A: ModalApp> Render for ModalShell<A> {
                         .iter()
                         .filter(|c| c.pane == PaneId::Main || c.pane == PaneId::Overlay);
                     let first = own.next()?;
+                    let way_in = first.table_id.and_then(|table| self.way_into(table));
+                    if way_in.is_some() {
+                        return way_in;
+                    }
                     // The keys of a table work on its rows, not its headings.
                     first
                         .table_col_key
@@ -9738,7 +10718,15 @@ impl<A: ModalApp> Render for ModalShell<A> {
             // supply a useful column for the next directional movement.
             let waiting = empty_table.filter(|_| replacement.is_none());
             let stop = self.stop_on_arrival(first.id.as_str());
+            let follows = row_table.and_then(|t| self.tail_of(t)?.follows_from_within());
+            let tail_focus = row_table.and_then(|table| self.tail_of(table)?.focus.clone());
             self.set_focus_id_no_reveal(stop);
+            if let Some(follows) = follows
+                && let Some(tail) = row_table.and_then(|table| self.tail_of(table))
+            {
+                tail.keep_following(follows);
+                came_back = !follows && tail.focus == tail_focus;
+            }
             self.return_table = waiting;
             need_refresh = true;
         }
@@ -9770,22 +10758,51 @@ impl<A: ModalApp> Render for ModalShell<A> {
         {
             self.pending_operator = None;
         }
+        let (stays, brought) = self.bring_focus();
+        let at_top = self.settle_tops(window, cx);
+        need_refresh |= stays || brought;
         self.unread_change |= unread_change;
         let restored = std::mem::take(&mut self.focus_restored);
-        let index = self.focused_row_index();
+        // The next frame scrolls to the row with the focus.
+        self.focus_restored = stays;
+        let index = self.row_around_focus();
         let held = previous_index.zip(index).is_some_and(|(before, after)| {
             self.focused_row()
                 .and_then(|(table, _)| self.logs.get(&format!("clip:table:{table}")))
                 .is_some_and(|log| log.held_still(before, after))
         });
-        let moved = previous_index != index && !held;
-        if (moved || restored || need_refresh)
+        // A row that was not laid out had no place to scroll to until now.
+        let found = self
+            .focused_row()
+            .and_then(|(table, _)| self.logs.get(&format!("clip:table:{table}")))
+            .is_some_and(|log| log.window.borrow().found_cursor);
+        let moved = previous_index != index && !held || found;
+        self.settle_tails();
+        let log = self.focused_control().and_then(|c| c.row_table());
+        let log = log.and_then(|table| self.logs.get(&format!("clip:table:{table}")));
+        let shows_end = log.is_some_and(|log| log.shows_end);
+        self.reveal_rows_around(window, cx);
+        let places_row = log.is_some_and(|log| log.window.borrow().is_revealing());
+        let left_end = log
+            .and_then(|log| log.tail.as_ref())
+            .is_some_and(|tail| tail.has_left_end());
+        if shows_end && left_end {
+            // This frame scrolls to the end, so the next one reveals the row.
+            self.focus_restored = true;
+            need_refresh = true;
+        }
+        let reveals = (moved || restored || need_refresh) && !came_back;
+        if reveals
+            && !shows_end
+            && !at_top
             && self.reading.is_none()
             && let Some(index) = self.focused_row_index()
             && let Some(id) = self.focused_control().and_then(|c| c.table_id)
             && let Some(handle) = self.table_scrolls.get(id)
+            && let Some(log) = self.logs.get(&format!("clip:table:{id}"))
+            && let Some(child) = log.window.borrow().child_of(index)
         {
-            handle.scroll_to_item(index);
+            handle.scroll_to_item(child);
         }
         let focused_table = self.focused_row().map(|(table, _)| table);
         if let Some(table) = refiltered
@@ -9800,14 +10817,16 @@ impl<A: ModalApp> Render for ModalShell<A> {
             window.defer(cx, move |_, cx| {
                 let _ = entity.update(cx, |shell, cx| shell.reveal_region(&id, cx));
             });
-        } else {
-            self.track_focus_layout(window, cx, restored || need_refresh || moved, held);
+        } else if !shows_end && !places_row && !at_top {
+            self.track_focus_layout(window, cx, reveals, held || came_back);
+        } else if places_row && self.focused_control().is_some_and(|c| c.inside.is_some()) {
+            self.show_control_after_reveal(window, cx);
         }
         // The frame used rules from the previous controls. Paint again if
         // a reply or a new width changed what they should be.
         let stale = self.current_search_rule() != self.search_match
             || self.table_hidden_by_filter() != self.empty_filter_escape;
-        if need_refresh || stale {
+        if need_refresh || mounted || stale {
             // GPUI ignores refresh requests while drawing. Schedule a frame
             // for freshly mounted editors and newly resolved focus.
             window.defer(cx, |window, _| window.refresh());

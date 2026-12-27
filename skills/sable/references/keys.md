@@ -11,7 +11,7 @@ Pages, dialogs, confirmations and drawers share these keys. Pickers keep their o
 | `gi` | Types in the last field |
 | `Ctrl+Enter` | Submits the [form](editing.md) |
 | `h j k l` | Moves, or scrolls a [bar](text.md). Takes a count |
-| `w b` | Next or previous part of a row, or link in a paragraph |
+| `w b` | Next or previous part, control or link in a row |
 | `0 $` | First or last part of the row |
 | `{ }` | Previous or next section, table or card |
 | `gg G` | First or last row or line |
@@ -20,7 +20,7 @@ Pages, dialogs, confirmations and drawers share these keys. Pickers keep their o
 | `Alt+j k` | Moves an item |
 | `f` | Jumps to a control |
 | `Space` | [Command menu](app-wide.md) |
-| `,` | This screen’s [own commands](modes.md) |
+| `,` | [Own commands](modes.md), also on a range |
 | `v` | Starts a [range](batch.md). `o` swaps ends, `gv` repeats it, `vie` takes every row |
 | `]m X` | Next marked row. Clear the marks |
 | `cc dd p` | Retypes, empties or pastes into a [field](editing.md) or cell. `dd` deletes a row |

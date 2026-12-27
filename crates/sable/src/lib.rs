@@ -10,8 +10,10 @@ pub mod driver;
 pub mod framework;
 pub mod modal_shell;
 pub mod primitives;
+mod row_window;
 mod scale;
 mod scroll_bar;
+mod tail;
 pub mod target;
 pub mod theme;
 pub mod vim_input;
@@ -61,6 +63,8 @@ mod skill_doctest {
     mod list_detail {}
     #[doc = include_str!("../../../skills/sable/references/live-log.md")]
     mod live_log {}
+    #[doc = include_str!("../../../skills/sable/references/documents.md")]
+    mod documents {}
     #[doc = include_str!("../../../skills/sable/references/editing.md")]
     mod editing {}
     #[doc = include_str!("../../../skills/sable/references/layout.md")]

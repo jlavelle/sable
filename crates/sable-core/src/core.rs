@@ -946,6 +946,23 @@ impl ModalMode {
         )
     }
 
+    /// The next key acts on what has the focus now, or on a label or match
+    /// that is shown.
+    pub const fn awaits_key(&self) -> bool {
+        matches!(
+            self,
+            Self::UiVisual { .. }
+                | Self::Hint(_)
+                | Self::Search { .. }
+                | Self::Command { .. }
+                | Self::UiNormal { count: Some(_), .. }
+                | Self::UiNormal {
+                    pending: Some(_),
+                    ..
+                }
+        )
+    }
+
     pub fn hint_session(&self) -> Option<&HintSession<String>> {
         match self {
             Self::Hint(s) => Some(s),

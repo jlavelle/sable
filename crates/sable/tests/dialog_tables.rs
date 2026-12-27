@@ -27,6 +27,8 @@ enum Place {
     Area,
     Below,
     Page,
+    /// A long table without its position line, above another one.
+    Long,
 }
 
 #[derive(Default)]
@@ -42,6 +44,26 @@ enum Msg {
     Close,
 }
 
+fn long_list(ui: &mut UiFrame<Msg>, id: &'static str) -> El {
+    let rows: Vec<_> = (1..=300).map(Print).collect();
+    let options = TableOptions {
+        hide_position: true,
+        ..TableOptions::default()
+    };
+    let before = ui.open_range(id);
+    let list = ui.list_with(
+        &TableSpec::new(id, vec![]),
+        &rows,
+        options,
+        |print, _| El::text(print.search_haystack()),
+        |print| Msg::Open(print.0),
+    );
+    let range = ui.open_range(id);
+    assert_eq!(range, before);
+    let range = format!("{id}: {}.", range.unwrap_or_default().join(" "));
+    El::fill_stack(vec![list, ui.region(id, El::text(range))])
+}
+
 fn prints(ui: &mut UiFrame<Msg>, place: Place) -> El {
     let rows: Vec<_> = (1..=20).map(Print).collect();
     let name = TableColumn::new("name", "Name", Print::search_haystack);
@@ -52,7 +74,7 @@ fn prints(ui: &mut UiFrame<Msg>, place: Place) -> El {
     match place {
         Place::Dialog | Place::Page | Place::Area => El::stack(vec![table, done]),
         Place::Short => El::stack(vec![El::limited_height(150., table), done]),
-        Place::Filled => El::fill_stack(vec![table, done]),
+        Place::Filled | Place::Long => El::fill_stack(vec![table, done]),
         Place::Below => El::stack(vec![
             ui.action_button("first", "First", None, Msg::Close),
             El::text("Read this first. ".repeat(60)),
@@ -85,6 +107,7 @@ impl ModalApp for Desk {
                     Place::Area => {
                         El::fill_stack(vec![ui.scroll_area("sheet", |ui| prints(ui, place))])
                     }
+                    Place::Long => long_list(ui, "held"),
                     _ => prints(ui, place),
                 }),
                 "done",
@@ -97,6 +120,10 @@ impl ModalApp for Desk {
         match self.place {
             Place::Dialog | Place::Short | Place::Filled | Place::Area | Place::Below => {
                 ui.action_button("list", "List", None, Msg::List(self.place))
+            }
+            Place::Long => {
+                let open = ui.action_button("list", "List", None, Msg::List(self.place));
+                El::fill_stack(vec![open, long_list(ui, "under")])
             }
             Place::Page => El::padded_fill(El::fill_stack(vec![
                 ui.scroll_area("page", |ui| prints(ui, Place::Page)),
@@ -329,4 +356,35 @@ fn keys_from_a_button_above_a_dialog_table_enter_the_table() {
         h.dispatch_key_tokens("k");
         assert_eq!(h.observe().focused_id, "first");
     }
+}
+
+#[test]
+fn a_dialog_shows_the_open_range_of_its_long_table() {
+    let app = Desk {
+        place: Place::Long,
+        opened: None,
+    };
+    let mut h = ShellTestHarness::with_viewport(app, 700., 630.);
+    h.click_target("list");
+    h.click_target("held:row:2");
+    let range = |h: &mut ShellTestHarness<Desk>| h.region_text("held");
+    let first = |h: &mut ShellTestHarness<Desk>| h.target_bounds("held:row:1").y;
+    let top = first(&mut h);
+    h.dispatch_key_tokens("x v j j");
+    assert_eq!(range(&mut h), "held: 2 3 4.");
+    let status = h.observe().status_msg;
+    let wanted = "Range 3 \u{b7} 1 marked \u{b7} Enter mark \u{b7} Esc cancel";
+    assert!(status.starts_with(wanted), "{status}");
+    assert_eq!(first(&mut h), top);
+    h.dispatch_key_tokens("shift-g");
+    assert!(range(&mut h).ends_with(" 300."));
+    h.dispatch_key_tokens("escape");
+    assert_eq!(range(&mut h), "held: .");
+    assert!(!h.observe().status_msg.contains("Range"));
+    h.dispatch_key_tokens("v k escape escape");
+    assert!(h.observe().overlay_stack.is_empty());
+    assert_eq!(h.region_text("under"), "under: .");
+    h.click_target("under:row:3");
+    h.dispatch_key_tokens("v j");
+    assert_eq!(h.region_text("under"), "under: 3 4.");
 }

@@ -35,6 +35,7 @@ struct RecordedBounds {
     rect: Rect2D,
     // A link that wraps covers several lines. Its tag belongs at the first.
     anchor: Rect2D,
+    lines: Vec<Rect2D>,
     epoch: u64,
     mask: Option<Rect2D>,
     clip_id: Option<String>,
@@ -50,7 +51,7 @@ struct BoundsInner {
     regions: HashMap<String, RecordedBounds>,
     clips: HashMap<String, (Rect2D, u64)>,
     scrolls: HashMap<String, f32>,
-    clip_parents: HashMap<String, String>,
+    clip_parents: HashMap<String, Rc<str>>,
     viewport: Rect2D,
 }
 
@@ -69,8 +70,8 @@ impl BoundsInner {
             .or_else(|| self.regions.get(id).filter(|r| r.epoch == epoch))
     }
 
-    fn clip_chain<'a>(&'a self, first: Option<&'a String>) -> impl Iterator<Item = &'a String> {
-        std::iter::successors(first, |id| self.clip_parents.get(*id))
+    fn clip_chain<'a>(&'a self, first: Option<&'a str>) -> impl Iterator<Item = &'a str> {
+        std::iter::successors(first, |id| Some(self.clip_parents.get(*id)?.as_ref()))
     }
 
     fn measure(&self, record: &RecordedBounds, epoch: u64) -> Option<RegionObservation> {
@@ -82,7 +83,7 @@ impl BoundsInner {
         if let Some(mask) = record.mask {
             clip = clip.and_then(|c| c.intersection(mask));
         }
-        for id in self.clip_chain(record.clip_id.as_ref()) {
+        for id in self.clip_chain(record.clip_id.as_deref()) {
             clip = clip.and_then(|c| {
                 let &(area, clip_epoch) = self.clips.get(id)?;
                 (clip_epoch == epoch).then_some(())?;
@@ -163,9 +164,7 @@ impl BoundsBook {
     pub(crate) fn nest_clip(&self, clip_id: &str, parent: Option<&str>) {
         let mut guard = self.inner.borrow_mut();
         match parent.filter(|parent| *parent != clip_id) {
-            Some(parent) => guard
-                .clip_parents
-                .insert(clip_id.to_owned(), parent.to_owned()),
+            Some(parent) => guard.clip_parents.insert(clip_id.to_owned(), parent.into()),
             None => guard.clip_parents.remove(clip_id),
         };
     }
@@ -175,17 +174,17 @@ impl BoundsBook {
         let guard = self.inner.borrow();
         let record = guard.lookup(id, guard.painted_epoch)?;
         guard
-            .clip_chain(record.clip_id.as_ref())
+            .clip_chain(record.clip_id.as_deref())
             .find(|clip| {
                 guard.clips.get(*clip).is_some_and(|&(area, epoch)| {
                     epoch == guard.painted_epoch && !is_rect_visible_in_clip(record.rect, area)
                 })
             })
-            .or(record.clip_id.as_ref())
-            .cloned()
+            .or(record.clip_id.as_deref())
+            .map(str::to_owned)
     }
 
-    pub(crate) fn is_clipped_by(&self, inner: Option<&String>, outer: &str) -> bool {
+    pub(crate) fn is_clipped_by(&self, inner: Option<&str>, outer: &str) -> bool {
         self.inner
             .borrow()
             .clip_chain(inner)
@@ -196,12 +195,12 @@ impl BoundsBook {
     pub(crate) fn scrolled_around(&self, clip_id: &str) -> f32 {
         let guard = self.inner.borrow();
         guard
-            .clip_chain(guard.clip_parents.get(clip_id))
+            .clip_chain(guard.clip_parents.get(clip_id).map(Rc::as_ref))
             .filter_map(|clip| guard.scrolls.get(clip))
             .sum()
     }
 
-    pub(crate) fn clip_parent(&self, clip_id: &str) -> Option<String> {
+    pub(crate) fn clip_parent(&self, clip_id: &str) -> Option<Rc<str>> {
         self.inner.borrow().clip_parents.get(clip_id).cloned()
     }
 
@@ -290,6 +289,7 @@ impl BoundsBook {
             RecordedBounds {
                 rect,
                 anchor: rect,
+                lines: Vec::new(),
                 epoch,
                 mask: mask.map(rect_of),
                 clip_id: clip_id.map(str::to_owned),
@@ -327,6 +327,7 @@ impl BoundsBook {
         self.record_probe(id, native, None, clip_id, Some(mask), false);
         if let Some(record) = self.inner.borrow_mut().rects.get_mut(id) {
             record.anchor = anchor;
+            record.lines = lines.to_vec();
         }
     }
 
@@ -386,6 +387,23 @@ impl BoundsBook {
         })
     }
 
+    /// Whether a painted target takes a press here. The text between the
+    /// lines of a wrapped link does not belong to it.
+    pub(crate) fn covers(&self, id: &str, x: f32, y: f32) -> bool {
+        let guard = self.inner.borrow();
+        let contains = |r: &Rect2D| x >= r.x && y >= r.y && x < r.right() && y < r.bottom();
+        let Some(record) = guard.lookup(id, guard.painted_epoch) else {
+            return false;
+        };
+        contains(&record.rect)
+            && (record.lines.is_empty() || record.lines.iter().any(contains))
+            && guard
+                .clip_chain(record.clip_id.as_deref())
+                .filter_map(|clip| guard.clips.get(clip))
+                .filter(|(_, epoch)| *epoch == guard.painted_epoch)
+                .all(|(area, _)| contains(area))
+    }
+
     pub(crate) fn feedback_target(&self, x: f32, y: f32) -> Option<String> {
         let guard = self.inner.borrow();
         let contains = |r: Rect2D| x >= r.x && y >= r.y && x < r.right() && y < r.bottom();
@@ -427,7 +445,7 @@ impl BoundsBook {
             return false;
         }
         guard
-            .clip_chain(guard.lookup(id, ep).and_then(|r| r.clip_id.as_ref()))
+            .clip_chain(guard.lookup(id, ep).and_then(|r| r.clip_id.as_deref()))
             .filter_map(|clip| guard.clips.get(clip))
             .filter(|(_, clip_epoch)| *clip_epoch == ep)
             .all(|&(clip, _)| is_rect_visible_in_clip(rect, clip))
@@ -450,7 +468,7 @@ impl BoundsBook {
                 if !is_rect_visible_in_clip(rect, guard.viewport) {
                     return None;
                 }
-                if let Some(clip_id) = guard.lookup(id, ep).and_then(|r| r.clip_id.as_ref())
+                if let Some(clip_id) = guard.lookup(id, ep).and_then(|r| r.clip_id.as_deref())
                     && let Some(clip) = guard
                         .clips
                         .get(clip_id)

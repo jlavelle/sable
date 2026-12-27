@@ -33,7 +33,7 @@ Start with the [complete one-screen application](skills/sable/SKILL.md#first-scr
 
 Run `nix develop -c cargo run -p sable-demo --example screen-composition` to [edit a passenger notice](doc/examples.md#screen-composition). Try a narrow window, review the exact wording and cancel. On Sway, `nix develop -c ./scripts/sable-example screen-composition` opens a tab with [live feedback](doc/feedback.md).
 
-Use the [visual tour](doc/examples.md#visual-tour) to compare all sixteen examples in both themes. Try [adaptive commands](doc/examples.md#adaptive-commands) for a crowded toolbar, [scannable rows](doc/examples.md#scannable-rows) and [batch actions](doc/examples.md#batch-actions) for tables, or [live reading](doc/examples.md#live-reading) and [data states](doc/examples.md#data-states) for incoming updates.
+Use the [visual tour](doc/examples.md#visual-tour) to compare all seventeen examples in both themes. Try [adaptive commands](doc/examples.md#adaptive-commands) for a crowded toolbar, [scannable rows](doc/examples.md#scannable-rows) and [batch actions](doc/examples.md#batch-actions) for tables, [long document](doc/examples.md#long-document) for text with a row for each line, or [live reading](doc/examples.md#live-reading) and [data states](doc/examples.md#data-states) for incoming updates.
 
 Open [List and detail](doc/examples.md#list-and-detail) with `nix develop -c ./scripts/sable-example list-detail`. Two reports have the same title. Add a new arrival with `,i` then `,l`, open advanced search with `,a` and see which draft survives.
 

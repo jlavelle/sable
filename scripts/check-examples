@@ -17,7 +17,7 @@ gallery = runpy.run_path(str(scripts / "example-gallery"))
 # Extra replays run in both appearances unless they change the display scale.
 small = {
     "screen-composition", "adaptive-commands", "scannable-rows", "batch-actions",
-    "live-reading", "data-states", "text-input", "list-detail",
+    "live-reading", "data-states", "text-input", "list-detail", "long-document",
 }
 extra = {
     "typography": {"1440x900": ["focus"], "400x520": ["pointer"], "1000x700": ["text"]},

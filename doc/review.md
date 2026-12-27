@@ -23,6 +23,7 @@ Start with the [gallery of native captures](examples.md#visual-tour) for existin
 | [Screen composition](examples.md#screen-composition) | Wrap a revised notice beyond the height of its proof | Can I read the last line, cancel, and tell what is on display? |
 | [Adaptive commands](examples.md#adaptive-commands) | Widen while searching in More | Will Enter focus Print or print a ticket? |
 | [Scannable rows](examples.md#scannable-rows) | Remove Train while copying a platform | Can I still compare the two Basel services and copy the right number? |
+| [Long document](examples.md#long-document) | Scroll the open field out of view | Which lines is my comment about, and is my text still there? |
 | [Batch actions](examples.md#batch-actions) | Hide one mark and fail one assignment | Whose report will Retry send? Where is the hidden mark? |
 | [Live reading](examples.md#live-reading) | Expand an earlier entry while three replies arrive | Can I finish the sentence and keep typing my draft? |
 | [Data states](examples.md#data-states) | Deliver an older response last | Which platform was last checked, and should I rely on it? |

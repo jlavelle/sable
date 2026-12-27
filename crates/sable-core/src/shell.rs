@@ -291,6 +291,13 @@ impl RowPart {
             _ => row.to_owned(),
         }
     }
+
+    /// The part of a row with this ID.
+    pub fn find(parts: &[Self], row: &str, id: &str) -> Option<Self> {
+        let (_, key) = row.split_once(":row:")?;
+        let mut parts = parts.iter().copied().filter(|_| id.contains(key));
+        parts.find(|part| part.id_in(row) == id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,6 +414,11 @@ impl<Id: PartialEq, Spec> LayerStack<Id, Spec> {
         self.frames.pop()
     }
 
+    /// Where focus lands when each layer closes.
+    pub fn returns_mut(&mut self) -> impl Iterator<Item = &mut FocusSnapshot> {
+        self.frames.iter_mut().map(|frame| &mut frame.saved_focus)
+    }
+
     /// Change where focus lands when the layer covering `id` closes.
     pub fn retarget_return(&mut self, id: &Id, from: &str, to: &str) {
         if let Some(pos) = self.frames.iter().position(|f| f.id == *id)
@@ -506,6 +518,11 @@ impl SelectionSet {
         } else {
             self.marked.extend(range.iter().cloned());
         }
+    }
+
+    /// Mark every row of the range, whichever were marked before.
+    pub fn mark_range(&mut self, range: &[String]) {
+        self.marked.extend(range.iter().cloned());
     }
 
     pub fn reconcile(&mut self, existing_ids: &[String]) {

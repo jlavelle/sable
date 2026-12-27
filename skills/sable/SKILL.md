@@ -1,15 +1,15 @@
 ---
 name: sable
-description: Build or review Sable Rust GUIs. Use for ModalApp, UiFrame, keyboard workflows, ShellTestHarness and sable-drive.
+description: Build or review Sable GUIs. Use for ModalApp, UiFrame, keyboard use, ShellTestHarness and sable-drive.
 ---
 
 # Sable
 
-Track focus, open item, draft and saved value separately. Use stable IDs. Reach GPUI only through `sable`.
+Keep focus, open item, draft and saved value apart. Use stable IDs. Reach GPUI only through `sable`.
 
 - [Keys](references/keys.md) · [App and workers](references/api.md) · [Data states](references/data.md) · [Modes](references/modes.md) · [Commands](references/commands.md) · [App-wide keys](references/app-wide.md)
 - [Layout](references/layout.md) · [Color](references/appearance.md) · [Text and code](references/text.md)
-- [Rows](references/collections.md) · [List and detail](references/list-detail.md) · [Batch actions](references/batch.md) · [Live logs](references/live-log.md)
+- [Rows](references/collections.md) · [Documents](references/documents.md) · [List and detail](references/list-detail.md) · [Batch actions](references/batch.md) · [Live logs](references/live-log.md)
 - [Controls](references/controls.md) · [Vim inputs](references/editing.md) · [Drafts](references/settings.md)
 - [Filter dialogs](references/dialogs.md) · [Confirmation](references/confirm.md)
 - [Harness](references/testing.md) · [Driver](references/driver.md) · [Review and F8](references/review.md)

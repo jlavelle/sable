@@ -21,7 +21,7 @@ use vim_engine_rs::{
     utf8::{byte_to_char, char_len, char_to_byte},
 };
 
-use sable_core::core::{Dir2D, EmbeddedVimSubmode, FieldCoupling};
+use sable_core::core::{Dir2D, EmbeddedVimSubmode, FieldCoupling, Rect2D};
 
 // Sable publishes to the system clipboard through GPUI. The engine owns
 // register zero and the meaning of the unnamed register, including UI yanks.
@@ -629,6 +629,16 @@ impl VimInputState {
             .get(index + 1)
             .is_some_and(|next| next.line == row.line);
         row.at_x(x, continues, self.submode() == EmbeddedVimSubmode::Insert)
+    }
+
+    /// The line with the caret, where it was painted.
+    pub(crate) fn caret_line(&self) -> Option<Rect2D> {
+        let bounds = self.last_bounds?;
+        let row = visual_row(&self.last_rows, self.cursor())?;
+        let height = logical(self.last_line_height);
+        let y = logical(bounds.top()) + height * row.saturating_sub(self.first_row) as f32;
+        let (x, width) = (logical(bounds.left()), logical(bounds.size.width));
+        Some(Rect2D::new(x, y, width, height))
     }
 
     #[cfg(any(test, feature = "testkit"))]
