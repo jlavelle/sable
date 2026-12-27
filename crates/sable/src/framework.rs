@@ -443,6 +443,7 @@ pub enum FrameError {
     CommandBarInModal(String),
     TableBelowModal(String),
     SecondSubmit(String),
+    LinesInSingleLine(String),
 }
 
 impl Display for FrameError {
@@ -471,6 +472,10 @@ impl Display for FrameError {
             Self::SecondSubmit(id) => write!(
                 f,
                 "[FRAME-SUBMIT] `{id}` is a second submit button in one pane or dialog. Ctrl+Enter needs a single answer. Use ui.action_button for the other one."
+            ),
+            Self::LinesInSingleLine(id) => write!(
+                f,
+                "[FRAME-FIELD-LINES] field `{id}` changed to single_line while its text has line breaks. It stays multiline so that none is lost. Keep it multiline while the text has several lines."
             ),
             Self::ModalAppMismatch { expected } => write!(
                 f,
@@ -1529,8 +1534,10 @@ impl VimEditor<'_> {
         self.multiline_rows(ui, label, 4, on_commit)
     }
 
-    /// Mount a soft-wrapped field with space for this many visual rows
-    /// (minimum two). Changing the height preserves an active edit.
+    /// Mount a soft-wrapped field with space for this many visual rows, at
+    /// least one. Enter in Insert adds a newline at any height. Changing the
+    /// height preserves an active edit, so a message box can start with one
+    /// row and take more as [Self::value] gets longer.
     pub fn multiline_rows<M: Clone + 'static>(
         &self,
         ui: &mut UiFrame<M>,
@@ -1538,7 +1545,7 @@ impl VimEditor<'_> {
         rows: usize,
         on_commit: impl Fn(String) -> M + 'static,
     ) -> SableElement {
-        let look = self.look(Some(rows.max(2)));
+        let look = self.look(Some(rows.max(1)));
         ui.vim_field_layout(&self.id, label, self.draft, look, self.marks(), on_commit)
     }
 }

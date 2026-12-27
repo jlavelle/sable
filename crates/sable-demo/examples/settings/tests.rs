@@ -413,8 +413,7 @@ fn a_programmatic_switch_commits_the_unmounted_editor_to_its_owner() {
     h.dispatch_app_msg(Msg::Open(Trip::Zurich));
     assert_eq!(h.observe().focused_id, "zurich:minutes");
     assert_eq!(h.observe().app["basel"]["draft"]["at"], "07:08");
-    h.advance_time(std::time::Duration::from_secs(1));
-    h.dispatch_key_tokens("j shift-a");
+    h.dispatch_key_tokens("escape j shift-a");
     h.commit_text(" Café.");
     h.dispatch_app_msg(Msg::Open(Trip::Basel));
     assert_eq!(h.observe().app["basel"]["phase"], "draft");

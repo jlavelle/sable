@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -197,6 +197,20 @@ fn delete_to_start_reaches_the_whole_value_after_returning() {
         });
 }
 
+/// Where Esc left the block. The insertion point is one to its right until
+/// the block moves or x and u change the text under it.
+struct LeftInsert {
+    block: Pos,
+    insertion: Pos,
+    lines: Vec<String>,
+}
+
+impl LeftInsert {
+    fn still_holds(&self, engine: &VimEngine) -> bool {
+        self.block == engine.core.cursor() && self.lines == engine.core.lines()
+    }
+}
+
 pub struct VimInputState {
     engine: VimEngine,
     marked: Option<ime::Marked>,
@@ -209,11 +223,13 @@ pub struct VimInputState {
     // Esc leaves the Vim block on the preceding character. Returning to
     // the field should continue at the actual insertion point.
     insertion: Option<Pos>,
-    // Where Esc left the block. The insertion point is one to its right
-    // until the block moves.
-    left_insert: Option<(Pos, Vec<String>)>,
+    left_insert: Option<LeftInsert>,
     entered_with: String,
     superseded: bool,
+    /// Whether the user typed since the field opened.
+    pub(crate) typed: bool,
+    /// Set while the shell drops what the operator types.
+    held: Rc<Cell<bool>>,
     // Hold the physical prefix until its second key. Otherwise the Esc
     // used on blur becomes a literal escape character in the draft.
     quote_next: bool,
@@ -236,7 +252,7 @@ impl VimInputState {
     }
 
     pub fn multiline(initial: impl Into<String>, rows: usize, store: SharedRegisterStore) -> Self {
-        Self::new_inner(initial.into(), true, rows.max(2), store)
+        Self::new_inner(initial.into(), true, rows, store)
     }
 
     fn new_inner(
@@ -265,6 +281,8 @@ impl VimInputState {
             left_insert: None,
             entered_with: String::new(),
             superseded: false,
+            typed: false,
+            held: Rc::default(),
             quote_next: false,
             soft_wrap: false,
             first_row: 0,
@@ -276,6 +294,11 @@ impl VimInputState {
             last_bounds: None,
             last_line_height: px(18.0),
         }
+    }
+
+    pub(crate) fn held_by(mut self, held: &Rc<Cell<bool>>) -> Self {
+        self.held = held.clone();
+        self
     }
 
     pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
@@ -341,6 +364,12 @@ impl VimInputState {
         self.lines().join("\n")
     }
 
+    /// One line shows a line break as a space.
+    pub(crate) fn shows(&self, value: &str) -> bool {
+        let shown = self.display_value();
+        shown == value || !self.multiline && shown == value.replace('\n', " ")
+    }
+
     pub fn set_value(&mut self, next: &str) {
         let clean = if self.multiline {
             next.to_owned()
@@ -360,6 +389,27 @@ impl VimInputState {
         self.scroll_x = px(0.);
         self.preferred_x = None;
         self.last_rows.clear();
+    }
+
+    /// Go on as a field of the other kind with the same text, caret and mode.
+    /// False when one line cannot hold the text.
+    pub(crate) fn change_kind(&mut self, multiline: bool, app_value: &str) -> bool {
+        let next = if self.active_edit { "" } else { app_value };
+        if !multiline && (self.lines().len() > 1 || next.contains('\n')) {
+            return false;
+        }
+        self.multiline = multiline;
+        self.soft_wrap = multiline;
+        if !multiline {
+            self.rows = 1;
+        }
+        self.first_row = 0;
+        self.scroll_x = px(0.);
+        self.last_rows.clear();
+        if multiline && app_value.contains('\n') {
+            self.restore_breaks(app_value);
+        }
+        true
     }
 
     fn line_end(engine: &VimEngine) -> Pos {
@@ -431,12 +481,10 @@ impl VimInputState {
             self.active_edit = true;
             self.entered_with = self.display_value();
             self.superseded = false;
-            // x and u can change the text and leave the block where it was.
-            if let Some((pos, text)) = self.left_insert.take()
-                && pos == self.engine.core.cursor()
-                && text == self.engine.core.lines()
-            {
-                self.insertion = Some(Pos::new(pos.row, pos.col + 1));
+            self.typed = false;
+            let left = self.left_insert.take();
+            if let Some(left) = left.filter(|left| left.still_holds(&self.engine)) {
+                self.insertion = Some(left.insertion);
             }
         }
         if let Some(keys) = entry_notation {
@@ -460,7 +508,12 @@ impl VimInputState {
         self.left_insert =
             (typed_past_start && self.submode() == EmbeddedVimSubmode::Normal).then(|| {
                 let core = &self.engine.core;
-                (core.cursor(), core.lines().to_vec())
+                let block = core.cursor();
+                LeftInsert {
+                    block,
+                    insertion: Pos::new(block.row, block.col + 1),
+                    lines: core.lines().to_vec(),
+                }
             });
     }
 
@@ -629,6 +682,12 @@ impl VimInputState {
             .get(index + 1)
             .is_some_and(|next| next.line == row.line);
         row.at_x(x, continues, self.submode() == EmbeddedVimSubmode::Insert)
+    }
+
+    pub(crate) fn note_typing(&mut self, before: &str) {
+        if self.submode() == EmbeddedVimSubmode::Insert && self.display_value() != before {
+            self.typed = true;
+        }
     }
 
     /// The line with the caret, where it was painted.
@@ -907,6 +966,7 @@ pub fn gpui_keystroke_to_vim(ks: &Keystroke) -> Option<String> {
     }
 }
 
+mod breaks;
 mod ime;
 
 struct VimTextCanvas {

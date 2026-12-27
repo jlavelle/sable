@@ -6,6 +6,7 @@
 
 use std::{
     any::Any,
+    cell::Cell,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixListener,
@@ -353,6 +354,13 @@ pub struct ModalShell<A: ModalApp> {
     // The app removed an editor mid-sentence. Text still arriving was meant
     // for it and must not run as commands.
     lost_typing: Option<Task<()>>,
+    /// The field left the view on its own while the user typed in it.
+    field_gone: Rc<Cell<bool>>,
+    left_field: Option<String>,
+    /// A key is being handled, so what it leads to is no surprise.
+    in_key: bool,
+    /// A command given while typing can take the field away in this frame.
+    commanded: bool,
     range_count: Option<usize>,
     /// The range behind a pending `,`, or `None` inside when it broke.
     range_behind: Option<Option<usize>>,
@@ -440,6 +448,7 @@ fn confirm_options<Msg>(spec: &ConfirmSpec<Msg>) -> HashMap<String, GroupOption>
     found
 }
 
+const FIELD_GONE: &str = "The field you were typing in is gone. Press Esc to go on.";
 const PAGE_COMMANDS_WAIT: &str = "Page commands wait until you close this";
 
 impl<A: ModalApp> ModalShell<A> {
@@ -489,7 +498,9 @@ impl<A: ModalApp> ModalShell<A> {
             show_bottom.insert(sc.id, sc.default_bottom_open);
         }
         let register_store = memory_register_store();
-        let cell_editor = cx.new(|_| VimInputState::single_line("", register_store.clone()));
+        let field_gone = Rc::<Cell<bool>>::default();
+        let cell_editor = VimInputState::single_line("", register_store.clone());
+        let cell_editor = cx.new(|_| cell_editor.held_by(&field_gone));
         let mut shell = Self {
             app,
             focus_handle,
@@ -564,6 +575,10 @@ impl<A: ModalApp> ModalShell<A> {
             restored_rows: Vec::new(),
             current_rows: HashMap::new(),
             lost_typing: None,
+            field_gone,
+            left_field: None,
+            in_key: false,
+            commanded: false,
             range_count: None,
             range_behind: None,
             split_requested: None,
@@ -1313,6 +1328,7 @@ impl<A: ModalApp> ModalShell<A> {
         if !self.delivering {
             self.history.forget_values();
         }
+        self.commanded |= self.in_key && matches!(self.mode, ModalMode::VimEdit { .. });
         self.dispatch_from_value(msg, cx);
     }
 
@@ -1685,6 +1701,7 @@ impl<A: ModalApp> ModalShell<A> {
                     // Commit while the field still owns focus. Otherwise a
                     // validation redirect can edit a namesake underneath.
                     if matches!(self.mode, ModalMode::VimEdit { .. }) {
+                        self.hold_gone_field(cx);
                         self.hold_lost_typing(cx);
                         self.commit_vim_edit(None, cx);
                     }
@@ -1740,6 +1757,7 @@ impl<A: ModalApp> ModalShell<A> {
             ShellEffect::TypeInField(id) => {
                 self.pending_vim_field = None;
                 if id != self.focused_id || !matches!(self.mode, ModalMode::VimEdit { .. }) {
+                    self.note_left_field(cx);
                     if matches!(self.mode, ModalMode::VimEdit { .. })
                         && !self.commit_before_move(cx)
                     {
@@ -1768,6 +1786,9 @@ impl<A: ModalApp> ModalShell<A> {
             }
             ShellEffect::EnterVimField(id) => {
                 self.pending_vim_field = None;
+                if id != self.focused_id {
+                    self.note_left_field(cx);
+                }
                 // Even a mounted editor still has the previous view's value.
                 // Resolve the target after this update supplies its draft.
                 if !matches!(self.mode, ModalMode::VimEdit { .. })
@@ -1780,6 +1801,7 @@ impl<A: ModalApp> ModalShell<A> {
                 self.split_requested = visible.then_some(PaneId::Bottom);
                 self.show_bottom.insert(self.screen, visible);
                 if !visible && self.active_pane == PaneId::Bottom {
+                    self.hold_gone_field(cx);
                     self.exit_any_vim_edit(cx);
                     self.focused_id.clear();
                 }
@@ -1981,7 +2003,40 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
+    /// Keep the rest of a sentence from running as commands when its field
+    /// leaves the view and nothing that the user pressed made it leave.
+    fn hold_gone_field(&mut self, cx: &App) {
+        if self.types_unprompted(cx) {
+            self.field_gone.set(true);
+        }
+    }
+
+    /// Whether the user is in the middle of typing, and what happens to the
+    /// field now is not their doing.
+    fn types_unprompted(&self, cx: &App) -> bool {
+        let inserting = matches!(
+            self.mode,
+            ModalMode::VimEdit {
+                submode: EmbeddedVimSubmode::Insert
+            }
+        );
+        let field = self.active_vim_entity().filter(|_| inserting);
+        let typed = field.is_some_and(|field| field.read(cx).typed);
+        typed && !self.in_key && !self.commanded
+    }
+
+    /// The app moves the typing to another field. The next frame shows whether
+    /// it took this one away.
+    fn note_left_field(&mut self, cx: &App) {
+        if self.types_unprompted(cx) {
+            self.left_field = Some(self.focused_id.clone());
+        }
+    }
+
     fn hold_lost_typing(&mut self, cx: &mut Context<Self>) {
+        if self.commanded {
+            return;
+        }
         if matches!(self.mode, ModalMode::VimEdit { .. }) || self.lost_typing.is_some() {
             self.hold_typing(cx);
         }
@@ -1998,10 +2053,19 @@ impl<A: ModalApp> ModalShell<A> {
     // Only a pause or a click shows that the user has noticed. Arrows, Ctrl+w
     // and Esc belong to typing as much as letters do.
     fn swallow_lost_typing(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let writing_note = self.feedback.as_ref().is_some_and(|f| f.active);
+        if self.field_gone.get() {
+            if writing_note || ks.key == "f8" {
+                return false;
+            }
+            self.block_repeats = true;
+            self.lost_typing = None;
+            self.field_gone.set(ks.key != "escape");
+            return true;
+        }
         if self.lost_typing.is_none() {
             return false;
         }
-        let writing_note = self.feedback.as_ref().is_some_and(|f| f.active);
         let function_key = ks
             .key
             .strip_prefix('f')
@@ -2183,6 +2247,7 @@ impl<A: ModalApp> ModalShell<A> {
         cx: &mut Context<Self>,
     ) {
         self.lost_typing = None;
+        self.field_gone.set(false);
         if event.button != gpui::MouseButton::Left {
             return;
         }
@@ -2421,26 +2486,33 @@ impl<A: ModalApp> ModalShell<A> {
         fields: &mut VimFields,
         requested: Vec<(String, String, bool)>,
         registers: &SharedRegisterStore,
+        held: &Rc<Cell<bool>>,
+        errors: &mut Vec<FrameError>,
         cx: &mut Context<Self>,
     ) -> (bool, bool) {
         let (mut changed, mut mounted) = (false, false);
         for (id, value, multiline) in requested {
             if let Some(field) = fields.get(&id) {
+                if field.read(cx).is_multiline() != multiline {
+                    if field.update(cx, |s, _| s.change_kind(multiline, &value)) {
+                        changed = true;
+                    } else {
+                        errors.push(FrameError::LinesInSingleLine(id));
+                    }
+                }
                 field.update(cx, |s, _| s.note_app_value(&value));
                 let state = field.read(cx);
-                if !state.is_active_edit() && state.display_value() != value {
+                if !state.is_active_edit() && !state.shows(&value) {
                     field.update(cx, |s, _| s.set_value(&value));
                     changed = true;
                 }
             } else {
-                let field = cx.new(|_| {
-                    if multiline {
-                        VimInputState::multiline(value, 4, registers.clone()).soft_wrap(true)
-                    } else {
-                        VimInputState::single_line(value, registers.clone())
-                    }
-                });
-                fields.insert(id, field);
+                let field = if multiline {
+                    VimInputState::multiline(value, 4, registers.clone()).soft_wrap(true)
+                } else {
+                    VimInputState::single_line(value, registers.clone())
+                };
+                fields.insert(id, cx.new(|_| field.held_by(held)));
                 mounted = true;
             }
         }
@@ -2465,6 +2537,7 @@ impl<A: ModalApp> ModalShell<A> {
         }
         self.retire_layer_input();
         self.exit_text(cx);
+        self.hold_gone_field(cx);
         self.exit_any_vim_edit(cx);
         self.pending_vim_field = None;
         self.cancel_step();
@@ -4506,6 +4579,7 @@ impl<A: ModalApp> ModalShell<A> {
         if self.keeps_editing(&id) {
             if let Some(msg) = msg {
                 self.set_status(String::new());
+                self.commanded = true;
                 self.dispatch_app_msg(msg, cx);
                 // The click may open a dialog on purpose.
                 self.lost_typing = None;
@@ -6804,6 +6878,17 @@ impl<A: ModalApp> ModalShell<A> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.in_key = true;
+        self.handle_key_down(event, window, cx);
+        self.in_key = false;
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Consume all keystrokes by default; only Insert-submode printable keys
         // explicitly re-enable propagation so GPUI dispatches them through the
         // paint-phase EntityInputHandler.
@@ -7103,7 +7188,12 @@ impl<A: ModalApp> ModalShell<A> {
                     cx.notify();
                     return;
                 }
-                let outcome = entity.update(cx, |st, _| st.handle_keystroke_with_ime(ks, coupling));
+                let outcome = entity.update(cx, |st, _| {
+                    let before = st.display_value();
+                    let outcome = st.handle_keystroke_with_ime(ks, coupling);
+                    st.note_typing(&before);
+                    outcome
+                });
                 match outcome {
                     Some(VimKeyOutcome::PropagateForIme) => {
                         cx.propagate();
@@ -8109,6 +8199,9 @@ impl<A: ModalApp> ModalShell<A> {
     // Search results and incomplete hints describe the current frame. They
     // must survive idle time and change when a reply replaces the last match.
     fn displayed_status(&self) -> String {
+        if self.field_gone.get() {
+            return FIELD_GONE.into();
+        }
         if self.zoom_status && !self.status_msg.is_empty() {
             return self.status_msg.clone();
         }
@@ -10367,6 +10460,8 @@ impl<A: ModalApp> Render for ModalShell<A> {
             &mut self.vim_fields,
             requested_vim_fields,
             &self.register_store,
+            &self.field_gone,
+            &mut frame_errors,
             cx,
         );
         need_refresh |= changed;
@@ -10470,6 +10565,8 @@ impl<A: ModalApp> Render for ModalShell<A> {
                 &mut ov.spec.vim_fields,
                 overlay_vim_fields,
                 &self.register_store,
+                &self.field_gone,
+                &mut self.frame_errors,
                 cx,
             );
             if changed || new {
@@ -10515,6 +10612,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
         if let Some(lost) = outgoing_edit
             && self.edited().is_none()
             && let Some(value) = {
+                self.hold_gone_field(cx);
                 self.hold_lost_typing(cx);
                 self.retyping = false;
                 self.finish_editor(None, cx)
@@ -10529,6 +10627,12 @@ impl<A: ModalApp> Render for ModalShell<A> {
             });
             need_refresh = true;
         }
+        if let Some(left) = self.left_field.take()
+            && self.locate(&left).is_none()
+        {
+            self.field_gone.set(true);
+        }
+        self.commanded = false;
         if let Some(control) = self.focused_control()
             && (control.pane != self.active_pane || *control.region != *self.active_region)
         {

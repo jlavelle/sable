@@ -437,8 +437,7 @@ fn a_field_id_in_a_second_dialog_has_its_own_buffer_and_line_mode() {
     h.dispatch_app_msg(Msg::Close);
     assert_eq!(h.observe().overlay_stack, ["rename"]);
     assert_eq!(h.observe().focused_id, "detail");
-    h.advance_time(std::time::Duration::from_secs(1));
-    h.dispatch_key_tokens("A b enter enter");
+    h.dispatch_key_tokens("escape A b enter enter");
     h.read_app(|a| {
         assert_eq!(a.name, "ab");
         assert_eq!(a.memo, "x\ny");
@@ -584,8 +583,7 @@ fn closing_a_dialog_cannot_turn_a_held_letter_into_navigation() {
     assert_eq!(h.observe().focused_id, "name");
     h.repeat_key("j");
     assert_eq!(h.observe().focused_id, "name");
-    h.advance_time(std::time::Duration::from_secs(1));
-    h.dispatch_key_tokens("j");
+    h.dispatch_key_tokens("escape j");
     assert_eq!(h.observe().focused_id, "memo");
     h.read_app(|a| assert_eq!(a.commits, [("memo", "j".into())]));
 }
@@ -751,29 +749,28 @@ fn a_sentence_cut_short_by_the_app_never_runs_as_commands() {
     h.dispatch_key_tokens("k enter : f x");
     assert_eq!(h.observe().focused_id, "send");
     assert_eq!(h.observe().mode_kind, "UiNormal");
-    assert!(h.observe().status_msg.contains("Pause to continue"));
+    assert!(h.observe().status_msg.contains("Press Esc to go on"));
     h.read_app(|a| {
         assert_eq!(a.memo, "meet");
         assert_eq!(a.sends, 0);
     });
-    // A pause ends it. Esc was aimed at the field as well.
-    h.advance_time(std::time::Duration::from_millis(800));
-    h.dispatch_key_tokens("enter");
+    h.dispatch_key_tokens("escape enter");
     h.read_app(|a| assert_eq!(a.sends, 1));
     h.dispatch_app_msg(Msg::Dialog);
     h.dispatch_key_tokens("i !");
     h.dispatch_app_msg(Msg::Close);
-    h.dispatch_key_tokens("x escape escape enter");
+    h.advance_time(std::time::Duration::from_secs(30));
+    h.dispatch_key_tokens("x enter");
     h.read_app(|a| assert_eq!(a.sends, 1));
-    h.advance_time(std::time::Duration::from_secs(1));
-    h.dispatch_key_tokens("enter");
+    h.dispatch_key_tokens("escape enter");
     h.read_app(|a| assert_eq!(a.sends, 2));
-    // Vim Normal commands were for the field too.
+    // Vim Normal commands were for the field too. A pause ends those.
     h.dispatch_app_msg(Msg::Dialog);
     h.dispatch_key_tokens("enter");
     h.dispatch_app_msg(Msg::Close);
     h.dispatch_key_tokens("k k");
     assert_eq!(h.observe().focused_id, "send");
+    assert!(h.observe().status_msg.contains("Pause to continue"));
     // A click names its target.
     h.dispatch_app_msg(Msg::Dialog);
     h.dispatch_key_tokens("i ?");

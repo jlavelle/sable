@@ -47,6 +47,17 @@ impl VimInputState {
         self.replace_input(None, text, false, None);
     }
 
+    /// Keep the composition at its place in a text whose lines changed. Its
+    /// UTF-16 offsets stay the same.
+    pub(super) fn place_marked(&mut self, place: impl Fn(Pos) -> Pos) {
+        if let Some(mark) = self.marked.take() {
+            let range = place(mark.replace.start)..place(mark.replace.end);
+            let base = self.utf16_index(range.start);
+            let selected = mark.selection.start - base..mark.selection.end - base;
+            self.mark_text(range, mark.text, Some(selected));
+        }
+    }
+
     // A platform can accept the last marked text without sending its bytes
     // again. Finalize that insertion before a motion, click or field exit.
     pub(super) fn finish_preedit(&mut self) {
@@ -93,9 +104,10 @@ impl VimInputState {
         mark: bool,
         selected: Option<Range<usize>>,
     ) {
-        if self.submode() != EmbeddedVimSubmode::Insert {
+        if self.held.get() || self.submode() != EmbeddedVimSubmode::Insert {
             return;
         }
+        self.typed = true;
         if std::mem::take(&mut self.quote_next) && !mark && text.chars().count() == 1 {
             self.engine.feed_notation("<C-q>");
         }
@@ -124,9 +136,12 @@ impl VimInputState {
             self.commit_range(range, &text);
             return;
         }
-        if text.is_empty() {
-            return;
+        if !text.is_empty() {
+            self.mark_text(range, text, selected);
         }
+    }
+
+    fn mark_text(&mut self, range: Range<Pos>, text: String, selected: Option<Range<usize>>) {
         let base = self.utf16_index(range.start);
         let mut lines = self.lines().to_vec();
         if self.engine.core.mode == Mode::Replace && range.start == range.end {

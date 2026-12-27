@@ -821,6 +821,25 @@ fn an_empty_line_is_a_row() {
 }
 
 #[test]
+fn a_field_that_goes_with_its_row_takes_the_rest_of_the_sentence() {
+    let mut app = Doc::new(300);
+    app.lines[4].note = true;
+    let mut h = open(app);
+    h.click_target("note:5");
+    h.simulate_input("typed");
+    h.dispatch_app_msg(Msg::Remove(4, 1));
+    h.simulate_input("j x");
+    h.dispatch_key_tokens("shift-g enter");
+    let seen = h.observe();
+    assert!(seen.status_msg.contains("Press Esc to go on"));
+    assert_eq!(seen.focused_id, row(6));
+    assert_eq!(seen.selection_counts[LIST], 0);
+    assert_eq!(log(&mut h), ["note typed"]);
+    h.dispatch_key_tokens("escape j");
+    assert_eq!(focused(&mut h), row(7));
+}
+
+#[test]
 fn a_fold_key_on_a_link_folds_its_row() {
     let mut h = doc(200);
     for keys in ["z a", "z o", "z c"] {
