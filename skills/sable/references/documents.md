@@ -33,7 +33,7 @@ fn document(ui: &mut UiFrame<Msg>, lines: &[Line], open: Option<u64>, draft: &st
 }
 ```
 
-- Past 64 rows only those near the view are drawn, so collect nothing in the closure.
+- Past 64 rows only some are drawn, so collect nothing in the closure.
 - Put the row key in the ID of each control, as its own word: `note:7`. `ctx.focus_control` and `ctx.type_in_field` find an undrawn row by it.
 - `ctx.reveal_row("doc", key, ScrollAlign::Top)` shows a row, drawn or not. A focus in that list goes along. `l`, `}` and, in a form, Tab enter there. Absent keys expire.
 - `za`, `zo` and `zc` act like Enter, or send `on_fold_row(table, key, Fold::Toggle)` of `ModalApp`, `Open` or `Close`.
@@ -44,8 +44,8 @@ fn document(ui: &mut UiFrame<Msg>, lines: &[Line], open: Option<u64>, draft: &st
 
 After `v j`, a [range command](batch.md) from `local_keymap` gets the range in `ctx.selected_keys("doc")`. Then `ctx.unmark` each. `ui.open_range("doc")` has it before.
 
-The focused row stays in place. If a field goes away during typing, keys wait for Esc and `on_commit` gets the text.
+If a field goes away during typing, keys wait for Esc and `on_commit` gets the text.
 
-`ui.live_list_with` returns `body`, `following` and `unseen` for a [live log](live-log.md).
+`ui.live_list_with` is for a [live log](live-log.md).
 
-`TableOptions::hide_position` drops the last line.
+`spec.in_blocks(|l| l.call.as_deref())` joins adjacent rows of one name, as for code. `TableOptions::hide_position` drops the last line.

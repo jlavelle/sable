@@ -322,6 +322,7 @@ pub struct TableSpec<T: ModalItem, Msg> {
     pub columns: Vec<TableColumn<T, Msg>>,
     group: Option<fn(&T) -> String>,
     counts: fn(&T) -> bool,
+    block: Option<fn(&T) -> Option<&str>>,
 }
 
 impl<T: ModalItem, Msg> TableSpec<T, Msg> {
@@ -331,6 +332,7 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
             columns,
             group: None,
             counts: |_| true,
+            block: None,
         }
     }
 
@@ -348,6 +350,24 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
     pub fn counted_by(mut self, counts: fn(&T) -> bool) -> Self {
         self.counts = counts;
         self
+    }
+
+    /// Draw neighbouring rows with the same name as one block, on a sunken
+    /// surface and without space between them. Use it for the lines of a code
+    /// or a log. Each row keeps its own focus, marks and copy. A row without a
+    /// name stands alone. It applies to the rows of [UiFrame::list_with] and
+    /// [UiFrame::live_list_with].
+    pub fn in_blocks(mut self, name: fn(&T) -> Option<&str>) -> Self {
+        self.block = Some(name);
+        self
+    }
+
+    /// Whether a row is in a block that goes on above it and below it.
+    fn block_edges(&self, rows: &[T], at: usize) -> Option<(bool, bool)> {
+        let name = |at: usize| self.block.and_then(|name| name(rows.get(at)?));
+        let own = name(at)?;
+        let above = at.checked_sub(1).and_then(name);
+        Some((above == Some(own), name(at + 1) == Some(own)))
     }
 
     pub fn yank_row(&self, item: &T) -> YankPayload {
@@ -3892,6 +3912,9 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .search_match
                 .accepts(&item.search_haystack(), &env.search_query);
 
+            let block = view.as_ref();
+            let block = block.and_then(|_| spec.block_edges(&visible_rows, row_idx));
+            let (goes_up, goes_down) = block.unwrap_or_default();
             let set_f = env.set_focus.clone();
             let activate = env.activate_shell_button.clone();
             let click_tid = row_tid.clone();
@@ -3906,7 +3929,8 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 .w_full()
                 .min_h(px(height))
                 .px(px(inset))
-                .py(px(vertical))
+                .pt(px(if goes_up { 0. } else { vertical }))
+                .pb(px(if goes_down { 0. } else { vertical }))
                 .cursor_pointer()
                 .flex()
                 .flex_row()
@@ -4046,7 +4070,29 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                 row_div = row_div.items_start();
                 let cell = div().w_full().border(px(1.)).px(px(3.)).child(view.0);
                 let cell = cell.border_color(gpui::transparent_black());
-                row_div = row_div.child(div().flex_1().min_w_0().overflow_hidden().child(cell));
+                let mut place = div().relative().flex_1().min_w_0();
+                if block.is_some() {
+                    // The surface also fills the room of the focus ring, or a
+                    // seam shows between two rows. The row's own color lies
+                    // over it, or a range would color only a block's edges.
+                    let hit = colors.warning.alpha(if is_hit { 0.10 } else { 0. });
+                    let edge = |goes_on: bool| px(if goes_on { 0. } else { 6. });
+                    let reach = |goes_on: bool| px(if goes_on { -1. } else { 0. });
+                    let layer = |color| {
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(reach(goes_up))
+                            .bottom(reach(goes_down))
+                            .rounded_t(edge(goes_up))
+                            .rounded_b(edge(goes_down))
+                            .bg(color)
+                    };
+                    place = place.children([colors.bg_sunken, hit, fill].map(layer));
+                }
+                let cell = div().relative().w_full().overflow_hidden().child(cell);
+                row_div = row_div.child(place.child(cell));
             }
             for (col_idx, col) in cells.iter().enumerate() {
                 let part = RowPart::Cell(col.key);
