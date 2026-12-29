@@ -2278,6 +2278,9 @@ impl<A: ModalApp> ModalShell<A> {
         self.block_repeats = true;
         let (x, y) = (logical(event.position.x), logical(event.position.y));
         let target = self.control_at(x, y).map(|c| c.id.clone());
+        if self.feedback.is_some() {
+            self.remember_click(target.as_ref().map(ControlId::as_str));
+        }
         self.press_outside = self.on_backdrop(x, y);
         // A worker may start a new request under the same Stop button.
         // Keep the original message until the release, so the application
@@ -6897,7 +6900,11 @@ impl<A: ModalApp> ModalShell<A> {
         } else {
             self.block_repeats = self.needs_fresh_press(ks);
         }
-        if self.consume_interrupted_tag(ks) || self.swallow_lost_typing(ks, cx) {
+        let is_lost = self.consume_interrupted_tag(ks) || self.swallow_lost_typing(ks, cx);
+        if self.feedback.is_some() && !event.is_held && raw != "f8" {
+            self.remember_key(ks, is_lost);
+        }
+        if is_lost {
             cx.notify();
             return;
         }
@@ -11577,6 +11584,11 @@ pub struct BootOptions {
     pub initial_screen_slug: Option<String>,
     pub width_px: f32,
     pub height_px: f32,
+    /// Where F8 saves notes about this app. F8 does nothing without it. A `SABLE_FEEDBACK_DIR`
+    /// that is not empty replaces it at launch.
+    pub feedback_dir: Option<PathBuf>,
+    /// The version that each note names.
+    pub app_version: Option<String>,
 }
 
 impl BootOptions {
@@ -11632,6 +11644,8 @@ impl BootOptions {
             initial_screen_slug,
             width_px: 1240.0,
             height_px: 800.0,
+            feedback_dir: None,
+            app_version: None,
         }
     }
 
@@ -11732,9 +11746,11 @@ pub fn run_app_with<A: ModalApp + 'static>(app: A, opts: BootOptions) {
             let slug = opts.initial_screen_slug.clone();
             let show_ux_toggles = opts.show_ux_toggles;
 
-            let feedback_dir = std::env::var_os("SABLE_FEEDBACK_DIR").filter(|dir| !dir.is_empty());
+            let review_dir = std::env::var_os("SABLE_FEEDBACK_DIR").filter(|dir| !dir.is_empty());
+            let is_reviewed = review_dir.is_some();
+            let feedback_dir = review_dir.map(PathBuf::from).or(opts.feedback_dir);
             cx.open_window(win_opts, move |window, cx| {
-                if feedback_dir.is_some() {
+                if is_reviewed {
                     window.set_window_title(&opts.app_id);
                 }
                 let view = cx.new(|cx| {
@@ -11742,7 +11758,10 @@ pub fn run_app_with<A: ModalApp + 'static>(app: A, opts: BootOptions) {
                     shell.set_show_ux_toggles(show_ux_toggles);
                     shell.default_title.clone_from(&opts.app_id);
                     if let Some(dir) = feedback_dir {
-                        shell.feedback = Some(feedback::Feedback::new(dir.into(), opts.app_id));
+                        let mut feedback = feedback::Feedback::new(dir, opts.app_id);
+                        feedback.app_version = opts.app_version;
+                        feedback.camera = Some(feedback::picture::of_this_window);
+                        shell.feedback = Some(feedback);
                     }
                     if let Some(ref wanted) = slug
                         && let Some(spec) = shell

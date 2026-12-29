@@ -5,8 +5,12 @@ import json
 import os
 from pathlib import Path
 import select
+import sqlite3
 import subprocess
 import tempfile
+
+SCHEMA = Path(__file__).parent.parent / "crates/sable/src/feedback/schema.sql"
+PICTURE = b"\x89PNG picture"
 
 
 def check(root):
@@ -17,11 +21,13 @@ def check(root):
         return subprocess.check_output([cli, *args], env=env, text=True)
 
     def publish(key):
-        tmp = root / (key + ".tmp")
-        tmp.write_text(json.dumps({"id": key, "text": "first line\nZürich"}))
-        tmp.rename(root / (key + ".json"))
+        with sqlite3.connect(root / "feedback.db") as db:
+            db.execute("INSERT INTO note (id, created_at, app, screen, view, text, place, state, picture) "
+                       "VALUES (?, ?, 'app', 'screen', '', ?, '{}', '{\"open\": 1}', ?)",
+                       (key, key, "first line\nZürich", PICTURE))
+        db.close()
 
-    publish("aa11")
+    assert run("list") == ""
     with subprocess.Popen([cli, "watch"], env=env, stdout=subprocess.PIPE, bufsize=0) as watch:
         def event(name):
             assert select.select([watch.stdout], [], [], 5)[0], f"missing event {name}"
@@ -30,8 +36,7 @@ def check(root):
             return message
 
         try:
-            assert event("pending")["note"]["id"] == "aa11"
-            assert event("watching")["pending"] == 1
+            assert event("watching")["pending"] == 0
             with (root / ".watch").open() as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -39,13 +44,22 @@ def check(root):
                     pass
                 else:
                     raise AssertionError("missing watcher lock")
+            with sqlite3.connect(root / "feedback.db") as db:
+                db.executescript("PRAGMA journal_mode = WAL; BEGIN;" + SCHEMA.read_text() + "COMMIT;")
+            db.close()
+            publish("aa11")
+            assert event("note")["note"]["id"] == "aa11"
             publish("aa22")
             assert event("note")["note"]["text"] == "first line\nZürich"
             assert subprocess.run([cli, "resolve", "aa"], env=env, stderr=subprocess.DEVNULL).returncode
+            assert subprocess.run([cli, "resolve", "%"], env=env, stderr=subprocess.DEVNULL).returncode
+            run("resolve", "aa1", "--with", "Wider column")
             run("resolve", "aa1")
             assert event("closed")["id"] == "aa11"
             assert json.loads(run("list"))["note"]["id"] == "aa22"
-            assert len(run("list", "--all").splitlines()) == 2
+            every = [json.loads(line) for line in run("list", "--all").splitlines()]
+            assert [entry["event"] for entry in every] == ["resolved", "pending"]
+            assert every[0]["note"]["resolution"] == "Wider column"
             run("reopen", "aa11")
             assert event("note")["note"]["id"] == "aa11"
         finally:
@@ -54,8 +68,16 @@ def check(root):
     with (root / ".watch").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     assert len(run("list").splitlines()) == 2
+    (root / "bb11.json").write_text('{"id": "bb11"}')
+    warned = subprocess.run([cli, "list"], env=env, capture_output=True, text=True)
+    assert warned.returncode == 0 and warned.stderr.startswith("1 open notes"), warned
+    picture = root / "picture.png"
+    picture.touch(0o644)
+    note = json.loads(run("show", "aa1", "--picture", str(picture)))
+    assert note["state"] == {"open": 1} and note["has_picture"]
+    assert picture.read_bytes() == PICTURE and picture.stat().st_mode & 0o777 == 0o600
 
 
 with tempfile.TemporaryDirectory() as directory:
     check(Path(directory))
-print("PASS: feedback startup, watcher presence, delivery, resolution and replay")
+print("PASS: feedback startup, watcher presence, delivery, resolution, details and replay")

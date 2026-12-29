@@ -121,12 +121,30 @@
             install -Dm644 ${./scripts/sable_pointer.py} $out/bin/sable_pointer.py
             wrapProgram $out/bin/sable-drive --prefix PATH : ${lib.makeBinPath [ pkgs.python3 ]}
           '';
+      sableFeedback =
+        pkgs:
+        pkgs.runCommand "sable-feedback"
+          {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta = {
+              description = "Reads and resolves the notes that F8 saves in sable applications";
+              homepage = "https://github.com/jlavelle/sable";
+              license = lib.licenses.mit;
+              mainProgram = "sable-feedback";
+              platforms = lib.platforms.linux;
+            };
+          }
+          ''
+            install -Dm755 ${./scripts/sable-feedback} $out/bin/sable-feedback
+            wrapProgram $out/bin/sable-feedback --prefix PATH : ${lib.makeBinPath [ pkgs.python3 ]}
+          '';
     in
     {
       packages = forSystems linuxSystems (pkgs: {
         default = sableDemo pkgs;
         sable-demo = sableDemo pkgs;
         sable-drive = sableDrive pkgs;
+        sable-feedback = sableFeedback pkgs;
       });
 
       apps = forSystems linuxSystems (pkgs: {

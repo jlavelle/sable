@@ -57,7 +57,7 @@ if [[ -n $old ]]; then
   fi
 fi
 systemd-run --user --collect --unit="$unit" --working-directory="$PWD" \
-  --setenv=WAYLAND_DISPLAY --setenv=XDG_RUNTIME_DIR --setenv=LD_LIBRARY_PATH \
+  --setenv=WAYLAND_DISPLAY --setenv=SWAYSOCK --setenv=PATH --setenv=XDG_RUNTIME_DIR --setenv=LD_LIBRARY_PATH \
   --setenv=SABLE_FEEDBACK_DIR --setenv=SABLE_DRAFT_LOCK -- "$bin" --no-focus "$@"
 # A failed launch leaves the old build running and releases the service name.
 trap 'systemctl --user stop "$unit" 2>/dev/null || true' EXIT

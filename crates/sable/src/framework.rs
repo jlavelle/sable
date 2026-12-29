@@ -5823,6 +5823,12 @@ pub trait ModalApp: Sized + 'static {
         ""
     }
 
+    /// The record that the view shows, such as an open message. Feedback on one record does not
+    /// appear on another.
+    fn feedback_subject(&self) -> Option<String> {
+        None
+    }
+
     /// Public, non-sensitive state exposed under `app` in the harness
     /// and driver. Uncommitted Vim input can differ from this snapshot.
     fn observe(&self) -> serde_json::Value {

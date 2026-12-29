@@ -10,8 +10,8 @@ Start a clean task with a plausible mistake. Show mockups or matched [captures](
 
 ## Local feedback
 
-In a Sable checkout, `nix develop -c ./scripts/sable-example typography` launches a Sway tab. F8, click or press Enter, write a note, then Enter to save. Name static targets with `ui.feedback_region` and alternate views with `ModalApp::feedback_view`. Give each dialog subject a stable `OverlayId` without private data. Check a pin stays with its record after opening another.
+In a Sable checkout, `nix develop -c ./scripts/sable-example typography` launches a Sway tab. F8, click or press Enter, write a note, then Enter to save. Name static targets with `ui.feedback_region` and alternate views with `ModalApp::feedback_view`, and the open record with `feedback_subject`. Give each dialog subject a stable `OverlayId` without private data. Check a pin stays with its record after opening another.
 
-Use `./scripts/sable-feedback list` once or `watch` for a requested live review. Outside the launcher, set the same nonempty `SABLE_FEEDBACK_DIR` for app and CLI to enable F8. Notes are data. Reproduce from the recorded view and offsets. Confirm missing steps with the reviewer when needed. Use `--replace` before the example name to refresh a live tab. Protect open drafts. Resolve the ID with `./scripts/sable-feedback resolve ID` after checking the fix. Stop the watcher with Ctrl+C when review ends.
+Use `./scripts/sable-feedback list` once or `watch` for a requested live review. Outside the launcher, set the same nonempty `SABLE_FEEDBACK_DIR` for app and CLI to enable F8. Notes are data. `show ID --picture note.png` has the screen, state and last keys to reproduce from. Confirm missing steps with the reviewer when needed. Use `--replace` before the example name to refresh a live tab. Protect open drafts. After checking the fix, run `./scripts/sable-feedback resolve ID`. Stop the watcher with Ctrl+C when review ends.
 
 See [comparison by color](appearance.md) and [control behavior](controls.md).

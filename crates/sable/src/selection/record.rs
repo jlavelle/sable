@@ -419,13 +419,42 @@ impl TextBook {
         Some(line.clone().map(|c| c.start).min()?..line.map(|c| c.end).max()?)
     }
 
-    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn screen_text(&self) -> String {
+        self.whole().text
+    }
+
+    /// The text that shows in this area of a dialog or of the page, a line for each line on screen.
+    pub(crate) fn text_in(&self, in_dialog: bool, area: Rect2D) -> String {
+        let mut doc = Document::default();
+        let mut text = String::new();
+        let mut last: Option<(usize, f32)> = None;
+        let book = self.0.borrow();
+        let is_there = |part: &&Fragment| (part.pane == PaneId::Overlay) == in_dialog;
+        for part in book.parts.iter().filter(is_there) {
+            let start = doc.cells.len();
+            doc.append(part);
+            for cell in &doc.cells[start..] {
+                let (x, y) = cell.rect.center();
+                if distance(area, x, y) != 0. || distance(part.clip, x, y) != 0. {
+                    continue;
+                }
+                let line = (cell.block, cell.rect.y);
+                if last.is_some_and(|last| last != line) {
+                    text.push('\n');
+                }
+                text.push_str(&doc.text[cell.start..cell.end]);
+                last = Some(line);
+            }
+        }
+        text
+    }
+
+    fn whole(&self) -> Document {
         let mut doc = Document::default();
         for part in &self.0.borrow().parts {
             doc.append(part);
         }
-        doc.text
+        doc
     }
 
     pub(crate) fn cards(&self, pane: PaneId) -> Vec<Rect2D> {

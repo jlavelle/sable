@@ -1,16 +1,29 @@
 //! Opt-in review layer. The app never sees review keystrokes, draft text or clicks.
 use super::*;
+use serde_json::json;
 use std::{
-    fs::{self, File, OpenOptions},
-    io,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    time::{SystemTime, UNIX_EPOCH},
+    fs::{File, OpenOptions},
+    os::unix::fs::OpenOptionsExt,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(feature = "platform")]
+#[path = "feedback/picture.rs"]
+pub(super) mod picture;
+#[path = "feedback/store.rs"]
+mod store;
+
+use store::Store;
+
+/// How many of the last keys and clicks a note keeps.
+const ACTIONS_KEPT: usize = 60;
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Scope {
     screen: String,
     view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     overlay: Option<String>,
 }
@@ -21,8 +34,16 @@ struct Note {
     app: String,
     #[serde(flatten)]
     scope: Scope,
-    theme: String,
+    text: String,
     target: Option<String>,
+    #[serde(flatten)]
+    place: Place,
+}
+
+/// Where a note points and how the window was then.
+#[derive(Clone, Serialize, Deserialize)]
+struct Place {
+    theme: String,
     // Older notes used the same key for a region and a control.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     region_target: bool,
@@ -30,19 +51,54 @@ struct Note {
     viewport: [f32; 2],
     relative: Option<[f32; 2]>,
     scroll: BTreeMap<String, f32>,
-    text: String,
+}
+
+/// What a reader of the note needs to know about the moment it was begun.
+#[derive(Default)]
+struct Moment {
+    app_version: Option<String>,
+    target_kind: Option<String>,
+    target_label: Option<String>,
+    target_text: Option<String>,
+    screen_text: Option<String>,
+    state: Option<serde_json::Value>,
+    actions: Option<serde_json::Value>,
+    /// The window, and when the picture was taken. The view can have changed since.
+    picture: Option<(SystemTime, Vec<u8>)>,
+}
+
+struct Action {
+    at: Instant,
+    screen: String,
+    on: String,
+    did: Did,
+}
+
+#[derive(PartialEq)]
+enum Did {
+    Key(String),
+    /// Only how much was typed, because it can be private.
+    Typed(u32),
+    Click,
 }
 
 impl Note {
+    /// When the note was begun, which its ID starts with.
+    fn seconds(&self) -> f64 {
+        let nanos = self.id.split('-').next();
+        let nanos = nanos.and_then(|nanos| u64::from_str_radix(nanos, 16).ok());
+        std::time::Duration::from_nanos(nanos.unwrap_or_default()).as_secs_f64()
+    }
+
     /// Keep the original point for reproduction. Draw both kinds of pins
     /// at the current position of the target, including its scroll clip.
     fn pin(&self, book: &BoundsBook) -> Option<[f32; 2]> {
-        let (Some(id), Some([u, v])) = (&self.target, self.relative) else {
-            let [x, y] = self.position;
+        let (Some(id), Some([u, v])) = (&self.target, self.place.relative) else {
+            let [x, y] = self.place.position;
             let vp = book.viewport();
-            return (x >= 0. && y >= 0. && x < vp.w && y < vp.h).then_some(self.position);
+            return (x >= 0. && y >= 0. && x < vp.w && y < vp.h).then_some(self.place.position);
         };
-        let region = if self.region_target {
+        let region = if self.place.region_target {
             book.painted_region(id)?
         } else {
             book.painted_target(id)?
@@ -52,41 +108,25 @@ impl Note {
         let clip = region.clip?;
         (x >= clip.x && y >= clip.y && x < clip.right() && y < clip.bottom()).then_some([x, y])
     }
-
-    fn save(&self, dir: &Path) -> io::Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let tmp = dir.join(format!(".{}.tmp", self.id));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let result = (|| {
-            serde_json::to_writer_pretty(&mut file, self)?;
-            file.sync_all()?;
-            fs::rename(&tmp, dir.join(format!("{}.json", self.id)))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result
-    }
 }
 
 struct Draft {
     // The example launcher takes the same lock before replacing the window.
     _guard: Option<File>,
     note: Note,
+    moment: Moment,
     input: Entity<VimInputState>,
     panel_at_top: bool,
 }
 
 pub(super) struct Feedback {
-    dir: PathBuf,
+    store: Store,
     app: String,
+    pub(super) app_version: Option<String>,
+    pub(super) camera: Option<fn() -> Option<Vec<u8>>>,
+    /// The window as it was before the review bar opened.
+    picture: Option<(SystemTime, Vec<u8>)>,
+    actions: VecDeque<Action>,
     pub(super) active: bool,
     panel_at_top: bool,
     scope: Scope,
@@ -104,8 +144,12 @@ impl Feedback {
 
     pub(super) fn new(dir: PathBuf, app: String) -> Self {
         Self {
-            dir,
+            store: Store { dir },
             app,
+            app_version: None,
+            camera: None,
+            picture: None,
+            actions: VecDeque::new(),
             active: false,
             panel_at_top: false,
             scope: Scope::default(),
@@ -128,29 +172,55 @@ impl Feedback {
         self.notes.clear();
         self.selected = None;
         self.message.clear();
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json")
-                || path.with_extension("resolved").exists()
-            {
-                continue;
+        match self.store.open_notes(&self.app, &self.scope) {
+            Ok((notes, unreadable)) => {
+                self.notes = notes;
+                if unreadable > 0 {
+                    self.message = format!("Notes that could not be read: {unreadable}");
+                }
             }
-            if let Ok(file) = File::open(path)
-                && let Ok(note) = serde_json::from_reader::<_, Note>(file)
-                && note.app == self.app
-                && note.scope == self.scope
-            {
-                self.notes.push(note);
-            }
+            Err(error) => self.message = format!("Could not read the notes · {error}"),
         }
-        self.notes.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+
+    fn did(&mut self, screen: String, on: String, did: Did) {
+        let at = Instant::now();
+        if let (Some(last), Did::Typed(more)) = (self.actions.back_mut(), &did)
+            && let Did::Typed(count) = &mut last.did
+            && last.screen == screen
+        {
+            *count += more;
+            last.at = at;
+            return;
+        }
+        if self.actions.len() == ACTIONS_KEPT {
+            self.actions.pop_front();
+        }
+        self.actions.push_back(Action {
+            at,
+            screen,
+            on,
+            did,
+        });
+    }
+
+    fn last_actions(&self) -> serde_json::Value {
+        let actions = self.actions.iter().map(|action| {
+            let (kind, value) = match &action.did {
+                Did::Key(key) => ("key", json!(key)),
+                Did::Typed(count) => ("typed_characters", json!(count)),
+                Did::Click => ("click", json!(true)),
+            };
+            json!({
+                "seconds_before": (action.at.elapsed().as_secs_f64() * 10.).round() / 10.,
+                "screen": action.screen, "on": action.on, kind: value,
+            })
+        });
+        actions.collect()
     }
 
     fn watching(&self) -> bool {
-        File::open(self.dir.join(".watch"))
+        File::open(self.store.dir.join(".watch"))
             .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
     }
 }
@@ -160,10 +230,72 @@ impl<A: ModalApp> ModalShell<A> {
         Scope {
             screen: self.current_screen_spec().slug.to_owned(),
             view: self.app.feedback_view().to_owned(),
+            subject: self.app.feedback_subject(),
             overlay: self
                 .overlays
                 .top()
                 .map(|frame| frame.id.as_str().to_owned()),
+        }
+    }
+
+    /// Keeps a key for the next note. Text is only counted, also when it is lost because its field
+    /// went away.
+    pub(super) fn remember_key(&mut self, ks: &Keystroke, is_lost: bool) {
+        let is_command = !is_lost
+            && !self.picker_open()
+            && matches!(
+                self.mode,
+                ModalMode::UiNormal { .. } | ModalMode::UiVisual { .. } | ModalMode::Hint(_)
+            );
+        let did = match Self::printable_char(ks) {
+            Some(_) if !is_command => Did::Typed(1),
+            Some(ch) if ch != ' ' => Did::Key(ch.to_string()),
+            _ => {
+                let held = ks.modifiers;
+                let names = [
+                    (held.control, "ctrl-"),
+                    (held.alt, "alt-"),
+                    (held.platform, "super-"),
+                    (held.shift, "shift-"),
+                ];
+                let held = names.into_iter().filter(|(is_held, _)| *is_held);
+                Did::Key(
+                    held.map(|(_, name)| name)
+                        .chain([ks.key.as_str()])
+                        .collect(),
+                )
+            }
+        };
+        self.remember(self.focus_stop(), did);
+    }
+
+    pub(super) fn remember_click(&mut self, target: Option<&str>) {
+        self.remember(target.unwrap_or_default().to_owned(), Did::Click);
+    }
+
+    fn remember(&mut self, on: String, did: Did) {
+        let screen = self.current_screen_spec().slug.to_owned();
+        if let Some(f) = self.feedback.as_mut().filter(|f| !f.active) {
+            f.did(screen, on, did);
+        }
+    }
+
+    fn moment_of(&self, target: Option<&str>, area: Option<Rect2D>, cx: &App) -> Moment {
+        let control = target.and_then(|id| self.controls.iter().find(|c| c.id.as_str() == id));
+        let texts = &self.bounds_book.text;
+        let has_text = |text: &String| !text.trim().is_empty();
+        let f = self.feedback.as_ref();
+        Moment {
+            app_version: f.and_then(|f| f.app_version.clone()),
+            target_kind: control.map(|c| format!("{:?}", c.kind)),
+            target_label: control.map(|c| c.label.clone()).filter(has_text),
+            target_text: area
+                .map(|area| texts.text_in(self.overlays.top().is_some(), area))
+                .filter(has_text),
+            screen_text: Some(texts.screen_text()).filter(has_text),
+            state: serde_json::to_value(self.observe(None, cx)).ok(),
+            actions: f.map(Feedback::last_actions),
+            picture: f.and_then(|f| f.picture.clone()),
         }
     }
 
@@ -226,16 +358,18 @@ impl<A: ModalApp> ModalShell<A> {
                 .as_ref()
                 .is_some_and(|id| self.bounds_book.painted_region(id).is_some());
         let target = target.or(region);
-        let relative = target
-            .as_ref()
-            .and_then(|id| {
-                if region_target {
-                    self.bounds_book.painted_region(id).map(|r| r.bounds)
-                } else {
-                    self.bounds_book.get(id)
-                }
-            })
-            .map(|r| [(x - r.x) / r.w, (y - r.y) / r.h]);
+        let area = target.as_ref().and_then(|id| {
+            if region_target {
+                self.bounds_book.painted_region(id).map(|r| r.bounds)
+            } else {
+                self.bounds_book.get(id)
+            }
+        });
+        let relative = area.map(|r| [(x - r.x) / r.w, (y - r.y) / r.h]);
+        let moment = self.moment_of(target.as_deref(), area, cx);
+        let Some(f) = &mut self.feedback else {
+            return;
+        };
         let input = cx.new(|_| {
             let mut editor = VimInputState::multiline("", 3, memory_register_store())
                 .soft_wrap(true)
@@ -258,15 +392,18 @@ impl<A: ModalApp> ModalShell<A> {
                 id: format!("{timestamp:x}-{}", std::process::id()),
                 app: f.app.clone(),
                 scope: f.scope.clone(),
-                theme: cx.theme().name.to_string(),
-                target,
-                region_target,
-                position: [x, y],
-                viewport: [vp.w, vp.h],
-                relative,
-                scroll,
                 text: String::new(),
+                target,
+                place: Place {
+                    theme: cx.theme().name.to_string(),
+                    region_target,
+                    position: [x, y],
+                    viewport: [vp.w, vp.h],
+                    relative,
+                    scroll,
+                },
             },
+            moment,
             input,
         });
         cx.notify();
@@ -282,7 +419,7 @@ impl<A: ModalApp> ModalShell<A> {
         draft.note.text = draft.input.read(cx).display_value().trim().to_owned();
         if draft.note.text.is_empty() {
             f.message = "Write a note before saving.".into();
-        } else if let Err(err) = draft.note.save(&f.dir) {
+        } else if let Err(err) = f.store.save(&draft.note, &draft.moment) {
             f.message = format!("Could not save · {err}");
         } else if draft.note.scope != f.scope {
             f.draft = None;
@@ -308,6 +445,7 @@ impl<A: ModalApp> ModalShell<A> {
             };
             self.text_drag = None;
             f.active = true;
+            f.picture = f.camera.and_then(|take| Some((SystemTime::now(), take()?)));
             f.refresh(scope);
         } else if let Some(draft) = &mut f.draft {
             match key {
@@ -390,6 +528,7 @@ impl<A: ModalApp> ModalShell<A> {
         // Move the visible pins, keeping the draft on its original subject.
         if f.scope != scope {
             f.refresh(scope);
+            f.picture = None;
         }
         let colors = cx.theme().colors.clone();
         let vp = self.bounds_book.viewport();
@@ -507,6 +646,9 @@ impl<A: ModalApp> ModalShell<A> {
                         s.save_note(cx);
                     })),
                 );
+            if f.camera.is_some() && draft.moment.picture.is_none() {
+                panel = panel.child("No picture of the window. The note keeps its text.");
+            }
         } else {
             let status = if f.watching() {
                 "Watcher connected"
@@ -554,11 +696,13 @@ mod tests {
     use crate::framework::LocalKeymap;
     use crate::testkit::ShellTestHarness;
     use gpui::Modifiers;
+    use std::fs;
 
     #[derive(Default)]
     struct Example {
         activations: usize,
         extra: Option<String>,
+        subject: Option<String>,
     }
     impl ModalApp for Example {
         type Screen = &'static str;
@@ -585,6 +729,12 @@ mod tests {
             } else {
                 "after"
             }
+        }
+        fn feedback_subject(&self) -> Option<String> {
+            self.subject.clone()
+        }
+        fn observe(&self) -> serde_json::Value {
+            json!({"activations": self.activations})
         }
         fn view(&self, _: Self::Screen, ui: &mut UiFrame<()>) -> SableElement {
             let body = ui.scroll_area("reading", |ui| {
@@ -650,6 +800,170 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_note_keeps_what_was_there_but_not_what_was_typed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = test_dir("moment");
+        let mut h = ShellTestHarness::with_viewport(Example::default(), 900., 630.);
+        h.update_shell(|s, _| {
+            let mut f = Feedback::new(dir.clone(), "test".into());
+            f.app_version = Some("1.2".into());
+            f.camera = Some(|| Some(b"picture".to_vec()));
+            s.feedback = Some(f);
+        });
+        h.click_target("button");
+        h.dispatch_key_tokens("ctrl-d / s e c r e t escape f8 enter n o enter");
+        let db = rusqlite::Connection::open(dir.join("feedback.db")).unwrap();
+        let column = |name: &str| -> String {
+            let query = format!("SELECT CAST({name} AS TEXT) FROM note");
+            db.query_one(&query, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(column("text"), "no");
+        assert_eq!(column("app_version"), "1.2");
+        assert_eq!(column("picture"), "picture");
+        assert_eq!(column("target"), "button");
+        assert_eq!(column("target_kind"), "Action");
+        assert_eq!(column("target_label"), "Run");
+        assert!(column("screen_text").contains("Pin here"));
+        assert!(column("created_at").starts_with("20"));
+        let state: serde_json::Value = serde_json::from_str(&column("state")).unwrap();
+        assert_eq!(state["app"]["activations"], 1);
+        let actions: Vec<serde_json::Value> = serde_json::from_str(&column("actions")).unwrap();
+        assert_eq!(actions[0]["click"], true);
+        assert_eq!(actions[0]["on"], "button");
+        let keys: Vec<_> = actions.iter().filter_map(|a| a["key"].as_str()).collect();
+        assert_eq!(keys, ["ctrl-d", "/", "escape"]);
+        let typed = actions.iter().find(|a| a["typed_characters"].is_number());
+        assert_eq!(typed.unwrap()["typed_characters"], 6);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        for file in fs::read_dir(&dir).unwrap() {
+            assert_eq!(mode(&file.unwrap().path()), 0o600);
+        }
+        let (x, y) = h.read_shell(|s, _| s.bounds_book.get("feedback:intro").unwrap().center());
+        h.click_at(x, y);
+        h.dispatch_key_tokens("a enter");
+        let shown: String = db
+            .query_one(
+                "SELECT target_text FROM note WHERE target = 'feedback:intro'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shown, "Pin here");
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_key_is_kept_once_and_lost_text_is_only_counted() {
+        let mut h = ShellTestHarness::new(Example::default());
+        h.update_shell(|s, _| {
+            s.feedback = Some(Feedback::new(test_dir("keys"), "test".into()));
+            s.step_waits = true;
+        });
+        h.dispatch_key_tokens("j");
+        h.update_shell(|s, _| {
+            assert!(s.feedback.as_ref().unwrap().actions.is_empty());
+            s.waiting_keys.clear();
+            s.step_waits = false;
+            s.field_gone.set(true);
+        });
+        h.dispatch_key_tokens("s e c");
+        h.read_shell(|s, _| {
+            let actions = &s.feedback.as_ref().unwrap().actions;
+            assert_eq!(actions.len(), 1);
+            assert!(actions[0].did == Did::Typed(3));
+        });
+    }
+
+    #[test]
+    fn a_picture_of_another_view_is_not_kept() {
+        let dir = test_dir("other-view");
+        let mut h = ShellTestHarness::new(Example::default());
+        h.update_shell(|s, _| {
+            let mut f = Feedback::new(dir.clone(), "test".into());
+            f.camera = Some(|| Some(b"picture".to_vec()));
+            s.feedback = Some(f);
+        });
+        h.dispatch_key_tokens("f8");
+        h.read_shell(|s, _| assert!(s.feedback.as_ref().unwrap().picture.is_some()));
+        h.update_shell(|s, cx| {
+            s.app.subject = Some("next".into());
+            cx.notify();
+        });
+        h.run_frame();
+        h.read_shell(|s, _| assert!(s.feedback.as_ref().unwrap().picture.is_none()));
+    }
+
+    #[test]
+    fn a_note_stays_with_the_record_that_was_open() {
+        let dir = test_dir("record");
+        let mut h = ShellTestHarness::new(Example::default());
+        h.update_shell(|s, _| {
+            s.feedback = Some(Feedback::new(dir.clone(), "test".into()));
+            s.app.subject = Some("one".into());
+        });
+        h.dispatch_key_tokens("f8 enter a enter");
+        for (record, count) in [("two", 0), ("one", 1)] {
+            h.update_shell(|s, _| s.app.subject = Some(record.into()));
+            h.dispatch_key_tokens("r");
+            h.run_frame();
+            h.read_shell(|s, _| {
+                let notes = &s.feedback.as_ref().unwrap().notes;
+                assert_eq!(notes.len(), count, "{record}");
+            });
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notes_from_files_come_into_the_database_once_and_stay_resolved() {
+        let dir = test_dir("files");
+        fs::create_dir(&dir).unwrap();
+        let old = |id: &str| {
+            json!({"id": id, "app": "test", "screen": "test", "view": "before", "theme": "dark",
+                "target": "button", "position": [10., 20.], "viewport": [900., 630.],
+                "relative": [0.5, 0.5], "scroll": {}, "text": id})
+        };
+        for id in ["18f3f06b22e80aba-1", "18f3f06b22e80abb-1"] {
+            fs::write(dir.join(format!("{id}.json")), old(id).to_string()).unwrap();
+        }
+        fs::write(dir.join("18f3f06b22e80aba-1.resolved"), "").unwrap();
+        let copy = old("18f3f06b22e80abb-1").to_string();
+        fs::write(dir.join("18f3f06b22e80abb-1 copy.json"), copy).unwrap();
+        let mut h = ShellTestHarness::new(Example::default());
+        h.update_shell(|s, _| s.feedback = Some(Feedback::new(dir.clone(), "test".into())));
+        for _ in 0..2 {
+            h.dispatch_key_tokens("f8");
+            h.read_shell(|s, _| {
+                let notes = &s.feedback.as_ref().unwrap().notes;
+                let texts: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
+                assert_eq!(texts, ["18f3f06b22e80abb-1"]);
+                assert!(notes[0].pin(&s.bounds_book).is_some());
+            });
+            h.dispatch_key_tokens("escape");
+        }
+        assert!(dir.join("18f3f06b22e80abb-1.json").exists());
+        let late = "18f3f06b22e80abc-1";
+        fs::write(dir.join(format!("{late}.json")), old(late).to_string()).unwrap();
+        rusqlite::Connection::open(dir.join("feedback.db"))
+            .unwrap()
+            .execute(
+                "UPDATE note SET place = '{}' WHERE id = '18f3f06b22e80abb-1'",
+                [],
+            )
+            .unwrap();
+        h.dispatch_key_tokens("f8");
+        h.read_shell(|s, _| {
+            let f = s.feedback.as_ref().unwrap();
+            assert_eq!(f.notes.len(), 1);
+            assert_eq!(f.notes[0].id, late);
+            assert_eq!(f.message, "Notes that could not be read: 1");
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_field_closing_behind_a_note_does_not_drop_its_letters() {
         let dir = test_dir("behind");
         let mut h = ShellTestHarness::with_viewport(Example::default(), 900., 630.);
@@ -682,7 +996,7 @@ mod tests {
                 } else {
                     &feedback.draft.as_ref().unwrap().note
                 };
-                assert_eq!(note.position, [x, y]);
+                assert_eq!(note.place.position, [x, y]);
                 assert_eq!(note.pin(&s.bounds_book), Some([left, top]));
             });
         }
@@ -758,7 +1072,7 @@ mod tests {
         h.read_shell(|s, _| {
             let note = &s.feedback.as_ref().unwrap().draft.as_ref().unwrap().note;
             assert_eq!(note.target.as_deref(), Some("feedback:extra"));
-            assert_eq!(note.position, [x, y]);
+            assert_eq!(note.place.position, [x, y]);
         });
         h.dispatch_key_tokens("escape escape enter y");
         assert_eq!(h.clipboard_text().as_deref(), Some("Pin"));
@@ -777,7 +1091,7 @@ mod tests {
             let note = &s.feedback.as_ref().unwrap().draft.as_ref().unwrap().note;
             assert_eq!(note.target.as_deref(), Some("feedback:intro"));
             assert_eq!(
-                note.position,
+                note.place.position,
                 <[f32; 2]>::from(s.text_caret_bounds().unwrap().center())
             );
         });
@@ -811,9 +1125,8 @@ mod tests {
         h.dispatch_key_tokens("enter");
         h.read_shell(|s, _| {
             let f = s.feedback.as_ref().unwrap();
-            let path = dir.join(format!("{}.json", f.notes[0].id));
-            let saved: Note = serde_json::from_reader(File::open(path).unwrap()).unwrap();
-            assert_eq!(saved.text, format!("{text}\n{}", "x".repeat(240)));
+            let (saved, _) = f.store.open_notes("test", &f.scope).unwrap();
+            assert_eq!(saved[0].text, format!("{text}\n{}", "x".repeat(240)));
         });
         h.dispatch_key_tokens("pagedown");
         h.read_shell(|s, _| assert!(s.feedback.as_ref().unwrap().note_scroll.offset().y < px(0.)));
@@ -892,6 +1205,12 @@ mod tests {
             assert_eq!(note.scope.overlay.as_deref(), Some("one"));
             assert_eq!(note.target.as_deref(), Some("region:overlay"));
         });
+        let text: String = rusqlite::Connection::open(dir.join("feedback.db"))
+            .unwrap()
+            .query_one("SELECT target_text FROM note", [], |row| row.get(0))
+            .unwrap();
+        assert!(text.contains("Confirm this change?"), "{text}");
+        assert!(!text.contains("Pin here"), "{text}");
         h.dispatch_key_tokens("enter");
         h.read_shell(|s, _| {
             assert_eq!(
@@ -949,7 +1268,7 @@ mod tests {
                     .as_ref()
                     .expect("click opens editor");
                 assert_eq!(draft.note.target.as_deref(), Some(id));
-                assert_eq!(draft.note.region_target, id == "feedback:intro");
+                assert_eq!(draft.note.place.region_target, id == "feedback:intro");
             });
             if id == "button" {
                 h.dispatch_key_tokens("q escape");
@@ -964,8 +1283,10 @@ mod tests {
             assert_eq!(notes.len(), 1);
             assert_eq!(notes[0].text, "a q\nb");
             assert_eq!(notes[0].target.as_deref(), Some("feedback:intro"));
-            assert!(notes[0].region_target);
-            fs::write(dir.join(format!("{}.resolved", notes[0].id)), "").unwrap();
+            assert!(notes[0].place.region_target);
+            let db = rusqlite::Connection::open(dir.join("feedback.db")).unwrap();
+            db.execute("UPDATE note SET resolved_at = 'now'", [])
+                .unwrap();
         });
         h.dispatch_key_tokens("r escape enter");
         h.read_shell(|s, _| {

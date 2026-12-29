@@ -1,80 +1,152 @@
 #!/usr/bin/env python3
-"""Read local Sable feedback. Each stdout line is one JSON event."""
+"""Read and resolve local Sable feedback. Each line of list, watch and show is one JSON object."""
 import argparse
 import fcntl
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 
+BRIEF = """id, created_at, app, app_version, screen, view, subject, overlay, text,
+    target, target_label, target_text, picture IS NOT NULL AS has_picture, resolved_at, resolution"""
 
-def state_dir():
+
+def default_dir():
     state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
     return Path(os.environ.get("SABLE_FEEDBACK_DIR") or Path(state) / "sable/feedback")
 
 
-def notes(root):
-    for path in sorted(root.glob("*.json")):
+def warn_of_files(root, db):
+    """An app brings the notes from before the database into it. Until then they are easy to miss."""
+    waiting = 0
+    for path in root.glob("*.json"):
         try:
-            entry = json.loads(path.read_text())
-            if not isinstance(entry, dict) or entry.get("id") != path.stem:
-                raise ValueError("invalid note id")
-            yield entry
-        except (OSError, ValueError) as error:
-            print(f"{path}: {error}", file=sys.stderr)
+            is_note = json.loads(path.read_text())["id"] == path.stem
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        known = db and db.execute("SELECT 1 FROM note WHERE id = ?", (path.stem,)).fetchone()
+        waiting += is_note and not known and not path.with_suffix(".resolved").exists()
+    if waiting:
+        print(f"{waiting} open notes in {root} are not in the database yet. Press F8 in an app that "
+              "saves there to bring them in.", file=sys.stderr)
+
+
+def connect(root):
+    """The notes, or None while no app has saved or imported one."""
+    path = root / "feedback.db"
+    if not path.exists():
+        return None
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True, timeout=5, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:  # The app is making it right now.
+        db.close()
+        return None
+    if version != 1:
+        sys.exit(f"{path}: version {version} of the notes needs a newer sable-feedback")
+    return db
+
+
+def brief(row):
+    note = {key: row[key] for key in row.keys() if row[key] is not None}
+    note["has_picture"] = bool(row["has_picture"])
+    return note
+
+
+def notes(db, where="resolved_at IS NULL"):
+    if db is None:
+        return []
+    return [brief(row) for row in db.execute(f"SELECT {BRIEF} FROM note WHERE {where} ORDER BY created_at, id")]
 
 
 def emit(event, **data):
     print(json.dumps(dict(event=event, **data), ensure_ascii=False), flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(required=True, dest="command")
-    sub.add_parser("list", help="print pending notes").add_argument("--all", action="store_true")
-    sub.add_parser("watch", help="print pending notes, then changes until interrupted")
-    for name in ("resolve", "reopen"):
-        sub.add_parser(name).add_argument("id", help="note id or unique prefix")
-    args = parser.parse_args()
-    root = state_dir()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.command in ("resolve", "reopen"):
-        matches = [n["id"] for n in notes(root) if n["id"].startswith(args.id)]
-        if len(matches) != 1:
-            parser.error("expected a unique note id")
-        marker = root / (matches[0] + ".resolved")
-        if args.command == "resolve":
-            marker.touch(mode=0o600)
-        else:
-            marker.unlink(missing_ok=True)
-        emit(args.command, id=matches[0])
-        return
-    if args.command == "watch":
-        lock = (root / ".watch").open("a")
-        fcntl.flock(lock, fcntl.LOCK_SH)
-    previous = set()
-    first = True
+def the_id(db, prefix, parser):
+    found = [] if db is None else db.execute(
+        "SELECT id FROM note WHERE substr(id, 1, ?) = ?", (len(prefix), prefix)).fetchall()
+    if not prefix or len(found) != 1:
+        parser.error("expected a unique note id")
+    return found[0]["id"]
+
+
+def show(db, key, picture):
+    row = db.execute("SELECT * FROM note WHERE id = ?", (key,)).fetchone()
+    note = {name: row[name] for name in row.keys() if name != "picture" and row[name] is not None}
+    for name in ("place", "state", "actions"):
+        if name in note:
+            note[name] = json.loads(note[name])
+    note["has_picture"] = row["picture"] is not None
+    if picture:
+        if row["picture"] is None:
+            sys.exit("this note has no picture")
+        with open(os.open(picture, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(row["picture"])
+        note["picture"] = str(picture)
+    print(json.dumps(note, ensure_ascii=False, indent=2))
+
+
+def watch(root):
+    lock = (root / ".watch").open("a")
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    db, previous, first, seen = None, set(), True, None
+    warn_of_files(root, connect(root))
     while True:
-        pending = set()
-        for note in notes(root):
-            key = note["id"]
-            if (root / (key + ".resolved")).exists():
-                if getattr(args, "all", False):
-                    emit("resolved", note=note)
-                continue
-            pending.add(key)
+        db = db or connect(root)
+        version = db and db.execute("PRAGMA data_version").fetchone()[0]
+        if not first and version == seen:
+            time.sleep(0.4)
+            continue
+        seen = version
+        pending = {note["id"]: note for note in notes(db)}
+        for key, note in pending.items():
             if key not in previous:
                 emit("pending" if first else "note", note=note)
-        if args.command == "list":
-            return
-        for key in sorted(previous - pending):
+        for key in sorted(previous - pending.keys()):
             emit("closed", id=key)
         if first:
             emit("watching", pending=len(pending))
-        first = False
-        previous = pending
+        first, previous = False, set(pending)
         time.sleep(0.4)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dir", type=Path, help="directory of feedback.db (default: SABLE_FEEDBACK_DIR)")
+    sub = parser.add_subparsers(required=True, dest="command")
+    sub.add_parser("list", help="print the open notes").add_argument("--all", action="store_true")
+    sub.add_parser("watch", help="print the open notes, then changes until interrupted")
+    one = sub.add_parser("show", help="print everything about one note")
+    one.add_argument("id", help="note id or unique prefix")
+    one.add_argument("--picture", type=Path, metavar="PNG", help="also write the picture of the window here")
+    done = sub.add_parser("resolve", help="close a note")
+    done.add_argument("id", help="note id or unique prefix")
+    done.add_argument("--with", dest="resolution", metavar="TEXT", help="what was done about it")
+    sub.add_parser("reopen", help="open a resolved note again").add_argument("id", help="note id or unique prefix")
+    args = parser.parse_args()
+    root = args.dir or default_dir()
+    if args.command == "watch":
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return watch(root)
+    db = connect(root)
+    warn_of_files(root, db)
+    if args.command == "list":
+        for note in notes(db, "TRUE" if args.all else "resolved_at IS NULL"):
+            emit("resolved" if "resolved_at" in note else "pending", note=note)
+        return
+    key = the_id(db, args.id, parser)
+    if args.command == "show":
+        return show(db, key, args.picture)
+    if args.command == "resolve":
+        db.execute("UPDATE note SET resolved_at = coalesce(resolved_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), "
+                   "resolution = coalesce(?, resolution) WHERE id = ?", (args.resolution, key))
+    else:
+        db.execute("UPDATE note SET resolved_at = NULL, resolution = NULL WHERE id = ?", (key,))
+    emit(args.command, id=key)
 
 
 if __name__ == "__main__":

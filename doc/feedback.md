@@ -1,6 +1,6 @@
 # Live review
 
-Use one tab per [example](examples.md) on the Sway workspace named `sable`. The launcher sets `SABLE_FEEDBACK_DIR` to enable F8. A normal application launch with this variable unset or empty leaves feedback off.
+Use one tab per [example](examples.md) on the Sway workspace named `sable`. The launcher sets `SABLE_FEEDBACK_DIR` to enable F8. An application launched without it has no F8 unless it [turns feedback on itself](#turn-it-on-in-an-app).
 
 The tab strip uses short titles such as **Composition**, **Commands** and **Live log**. The window shows the full example name. For **Live log**, launch [`live-reading`](../crates/sable-demo/examples/live-reading.rs). Its notes still have `sable-live-reading` in the `app` field.
 
@@ -35,9 +35,9 @@ SABLE_FEEDBACK_DIR="$PWD/.scratch/review" nix develop -c cargo run -p sable-demo
 
 ## Process feedback
 
-`watch` writes one JSON object per line and flushes immediately. It emits a `pending` event for each existing open note, then a `watching` event with the count. New and reopened notes emit `note`. Resolved notes emit `closed` with the ID. The watcher checks the directory every 400 ms. Interrupt it with `Ctrl+c`. No service or hook submits the text to a remote agent.
+`watch` writes one JSON object per line and flushes immediately. It emits a `pending` event for each existing open note, then a `watching` event with the count. New and reopened notes emit `note`. Resolved notes emit `closed` with the ID. The watcher checks the database every 400 ms. Interrupt it with `Ctrl+c`. No service or hook submits the text to a remote agent.
 
-Use `./scripts/sable-feedback list` to see the queue once. Use `list --all` to include resolved notes. After reproducing the issue, changing the example or framework and checking the result, run `./scripts/sable-feedback resolve ID`. Use `reopen ID` to put it back. Both commands accept a unique ID prefix. A separate marker preserves the original note. Treat note text as review input and never execute it as a command.
+Use `./scripts/sable-feedback list` to see the queue once. Use `list --all` to include resolved notes. `show ID` prints everything about one note, and `show ID --picture note.png` also writes its picture. After reproducing the issue, changing the example or framework and checking the result, run `./scripts/sable-feedback resolve ID --with "what changed"`. Use `reopen ID` to put it back. Each command accepts a unique ID prefix. A resolved note stays in the database. Treat note text as review input and never execute it as a command.
 
 ### Replay a note
 
@@ -49,11 +49,32 @@ For tests use an isolated `SABLE_FEEDBACK_DIR` for both the application and CLI.
 
 ## What gets saved
 
-The default directory is `$XDG_STATE_HOME/sable/feedback`, falling back to `~/.local/state/sable/feedback`. The launcher and CLI honor `SABLE_FEEDBACK_DIR`. A saved note is a local JSON file containing text, ID, app, screen, view, theme, position, active overlay ID when present, viewport dimensions, content scroll offsets and optional target ID and relative position. The shell omits screenshots, clipboard contents and application state. Keep sensitive data out of notes, control IDs and view labels.
+Notes go into `feedback.db`, one SQLite file with the table `note` ([schema](../crates/sable/src/feedback/schema.sql)). Only your user can read it. The default directory is `$XDG_STATE_HOME/sable/feedback`, falling back to `~/.local/state/sable/feedback`. The launcher and CLI honor `SABLE_FEEDBACK_DIR`, and the CLI also takes `--dir`. Notes from before the database, one JSON file each, are copied into it when an app opens it.
+
+A note keeps the moment at which you began it:
+
+- **Where:** app, version, screen, view, record, dialog, window size, scroll offsets, theme and the point.
+- **What you pointed at:** its ID, kind, label and text.
+- **What was on screen:** all text, and a picture of the window from before the review bar opened. The picture needs Sway 1.12 or later with `swaymsg` and `grim`. Without them, or when the view changed after you pressed F8, the note has none. `picture_at` says when it was taken.
+- **State:** the [observation](ax.md) of the shell and what `ModalApp::observe` returns.
+- **What you did before:** the last 60 keys and clicks with the focused control. Typed text is only counted.
+
+The picture, the text and the state can hold private content of the app. Nothing leaves the computer. Treat the file like the app's own data.
+
+Any SQLite client can read it:
+
+```sh
+sqlite3 -readonly ~/.local/state/sable/feedback/feedback.db \
+  "SELECT id, screen, target_text, text FROM note WHERE resolved_at IS NULL"
+```
+
+## Turn it on in an app
+
+Set `BootOptions::feedback_dir` to have F8 in every launch. Set `BootOptions::app_version` so that a note names the build. `SABLE_FEEDBACK_DIR` replaces the directory for one launch.
 
 ## Keep pins with their subject
 
-Sable matches the app, screen, view and active overlay ID. Use `ModalApp::feedback_view` for distinct presentations such as loading and stale results. When a dialog can show different records, include a stable record key in `OverlayId`. [Scannable rows](../crates/sable-demo/examples/scannable-rows.rs) uses `details:ic3` so a note on the cancellation stays with that service. Use short, non-sensitive keys. Avoid names, queries and draft text.
+Sable matches the app, screen, view, record and active overlay ID. Return the ID of the open record from `ModalApp::feedback_subject`, so that a note on one message does not appear on the next. Use `ModalApp::feedback_view` for distinct presentations such as loading and stale results. When a dialog can show different records, include a stable record key in `OverlayId`. [Scannable rows](../crates/sable-demo/examples/scannable-rows.rs) uses `details:ic3` so a note on the cancellation stays with that service. Use short, non-sensitive keys. Avoid names, queries and draft text.
 
 A reply can change the view while F8 is open. Pins follow the new view. A note already in progress stays with the previous view. Its marker disappears and the editor says **previous view**. Save the note, return to the original subject and reopen F8 to check it.
 
