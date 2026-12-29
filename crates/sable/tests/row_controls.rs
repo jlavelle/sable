@@ -1408,7 +1408,7 @@ fn compare(kind: Kind, count: usize, ops: &[Op]) -> Result<(), TestCaseError> {
             continue;
         }
         if let Op::Keys(keys) = op {
-            waits = [",", "y"].contains(keys);
+            waits = [",", "y", "c"].contains(keys);
         }
         // Someone who has typed the first key of a command keeps the focus.
         let asked = asked(&mut part, op).filter(|_| !waits);
