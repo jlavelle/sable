@@ -1,6 +1,6 @@
 ---
 name: sable
-description: Build or review Sable GUIs. Use for ModalApp, UiFrame, keyboard use, ShellTestHarness and sable-drive.
+description: Build or review Sable GUIs: ModalApp, UiFrame, keyboard, ShellTestHarness, sable-drive.
 ---
 
 # Sable
@@ -11,7 +11,7 @@ Keep focus, open item, draft and saved value apart. Use stable IDs. Reach GPUI o
 - [Layout](references/layout.md) · [Color](references/appearance.md) · [Text and code](references/text.md)
 - [Rows](references/collections.md) · [Documents](references/documents.md) · [List and detail](references/list-detail.md) · [Batch actions](references/batch.md) · [Live logs](references/live-log.md)
 - [Controls](references/controls.md) · [Vim inputs](references/editing.md) · [Drafts](references/settings.md)
-- [Filter dialogs](references/dialogs.md) · [Confirmation](references/confirm.md)
+- [Dialogs](references/dialogs.md) · [Confirm](references/confirm.md) · [Toasts](references/toasts.md)
 - [Harness](references/testing.md) · [Driver](references/driver.md) · [Review and F8](references/review.md)
 
 ## First screen

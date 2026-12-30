@@ -42,6 +42,7 @@ use sable_core::{
         SplitLayout, SplitSlot, TableSort, complete_ex_commands, compute_align_offset_y,
         compute_reveal_offset_y, is_rect_visible_in_clip,
     },
+    toast::{MAX_VISIBLE_TOASTS, ToastCard, ToastTone, select_visible_toasts},
     yank::SableTone,
 };
 use serde::{Deserialize, Serialize};
@@ -2269,6 +2270,10 @@ impl<A: ModalApp> ModalShell<A> {
         if event.button != gpui::MouseButton::Left {
             return;
         }
+        let (x, y) = (logical(event.position.x), logical(event.position.y));
+        if self.point_in_toast(x, y) {
+            return;
+        }
         // The next editor must never inherit the last key of a pointer's
         // previous target, even if both fields are in the same Vim mode.
         self.cancel_step();
@@ -2278,7 +2283,6 @@ impl<A: ModalApp> ModalShell<A> {
         self.interrupted_hint = None;
         self.key_lost = false;
         self.block_repeats = true;
-        let (x, y) = (logical(event.position.x), logical(event.position.y));
         let target = self.control_at(x, y).map(|c| c.id.clone());
         if self.feedback.is_some() {
             self.remember_click(target.as_ref().map(ControlId::as_str));
@@ -10023,6 +10027,199 @@ type FocusCallback = Rc<dyn Fn(String, &mut App)>;
 type SortCallback = Rc<dyn Fn(&'static str, &'static str, &mut App)>;
 type VimClickCallback = Rc<dyn Fn(String, gpui::Point<gpui::Pixels>, &mut App)>;
 
+impl<A: ModalApp> ModalShell<A> {
+    fn point_in_toast(&self, x: f32, y: f32) -> bool {
+        self.bounds_book.regions().iter().any(|(name, obs)| {
+            let r = obs.bounds;
+            name.starts_with("toast:") && x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom()
+        })
+    }
+
+    fn render_toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toasts = self.app.toasts();
+        if toasts.is_empty() {
+            return None;
+        }
+        let visible = select_visible_toasts(&toasts, ToastCard::is_hold, MAX_VISIBLE_TOASTS);
+        let vp = self.bounds_book.viewport();
+        let margin_x = if vp.w > 0. && vp.w < 360. { 8. } else { 12. };
+        let max_w = if vp.w > 0. {
+            (vp.w - margin_x * 2.).clamp(120., 320.)
+        } else {
+            320.
+        };
+        let bottom_offset = 32.;
+        let max_h = if vp.h > 0. {
+            (vp.h - bottom_offset - 8.).max(32.)
+        } else {
+            280.
+        };
+        let colors = cx.theme().colors.clone();
+        let mono = cx.theme().metrics.font_mono.clone();
+
+        let mut stack = div()
+            .absolute()
+            .bottom(px(bottom_offset))
+            .right(px(margin_x))
+            .w(px(max_w))
+            .max_h(px(max_h))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .items_end()
+            .gap(px(6.));
+
+        if visible.hidden_holds > 0 {
+            let chip = div()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(12.))
+                .bg(colors.overlay)
+                .border(stroke(1.))
+                .border_color(colors.overlay_border)
+                .shadow(overlay_shadow(colors.shadow_overlay))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors.fg_alt)
+                .whitespace_nowrap()
+                .child(format!("+{} more", visible.hidden_holds));
+            stack = stack.child(
+                probe_named_region(&self.bounds_book, "toast:overflow", None, chip).flex_shrink_0(),
+            );
+        }
+
+        for card in visible.items {
+            let (tone_color, border_color, msg_color) = match card.tone {
+                ToastTone::Neutral => (colors.fg_muted, colors.overlay_border, colors.fg),
+                ToastTone::Accent => (colors.accent, colors.overlay_border, colors.fg_strong),
+                ToastTone::Danger => (colors.danger, colors.danger, colors.fg_strong),
+            };
+            let mut body_col = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(msg_color)
+                        .child(card.message.clone()),
+                );
+            if let Some(detail) = &card.detail {
+                body_col = body_col.child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(colors.fg_alt)
+                        .child(detail.clone()),
+                );
+            }
+
+            let mut row = div()
+                .w_full()
+                .px(px(10.))
+                .py(px(8.))
+                .flex()
+                .flex_row()
+                .items_start()
+                .justify_between()
+                .gap(px(8.))
+                .child(body_col);
+
+            if card.countdown.is_some() || card.action.is_some() {
+                let mut right = div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.));
+                if let Some(cd) = card.countdown {
+                    right = right.child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(colors.fg_alt)
+                            .whitespace_nowrap()
+                            .child(cd.display_secs()),
+                    );
+                }
+                if let Some(act) = &card.action {
+                    let msg = act.msg.clone();
+                    let btn_id = SharedString::from(format!("sable-toast-action-{}", card.id));
+                    let action_region = format!("toast:action:{}", card.id);
+                    let btn = div()
+                        .id(btn_id)
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .bg(colors.surface_raised)
+                        .border(stroke(1.))
+                        .border_color(colors.overlay_border)
+                        .text_size(px(11.5))
+                        .line_height(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.fg_strong)
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            cx.stop_propagation();
+                            shell.dispatch_app_msg(msg.clone(), cx);
+                        }))
+                        .child(act.label.clone());
+                    right = right.child(probe_named_region(
+                        &self.bounds_book,
+                        &action_region,
+                        None,
+                        btn,
+                    ));
+                }
+                row = row.child(right);
+            }
+
+            let card_id = SharedString::from(format!("sable-toast-{}", card.id));
+            let card_region = format!("toast:{}", card.id);
+            let mut card_el = div()
+                .id(card_id)
+                .w_full()
+                .rounded(px(6.))
+                .bg(colors.overlay)
+                .border(stroke(1.))
+                .border_color(border_color)
+                .shadow(overlay_shadow(colors.shadow_overlay))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(row);
+
+            if let Some(cd) = card.countdown {
+                let progress_region = format!("toast:progress:{}", card.id);
+                let fill = div().size_full().bg(tone_color);
+                card_el = card_el.child(
+                    div().w_full().h(px(3.)).bg(colors.bg_sunken).child(
+                        probe_named_region(&self.bounds_book, &progress_region, None, fill)
+                            .h_full()
+                            .w(gpui::relative(cd.progress())),
+                    ),
+                );
+            }
+
+            stack = stack.child(
+                probe_named_region(&self.bounds_book, &card_region, None, card_el)
+                    .w_full()
+                    .flex_shrink_0(),
+            );
+        }
+
+        Some(deferred(stack).with_priority(70).into_any_element())
+    }
+}
+
 impl<A: ModalApp> Render for ModalShell<A> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, feature = "testkit"))]
@@ -11094,6 +11291,9 @@ impl<A: ModalApp> Render for ModalShell<A> {
 
         for ov_el in overlay_els {
             root = root.child(ov_el);
+        }
+        if let Some(toast_layer) = self.render_toasts(cx) {
+            root = root.child(toast_layer);
         }
         if let ModalMode::Command { line, selected } = &self.mode {
             let colors = &cx.theme().colors;

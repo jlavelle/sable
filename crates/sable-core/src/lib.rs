@@ -10,4 +10,5 @@ pub mod core;
 pub mod history;
 pub mod shell;
 pub mod theme;
+pub mod toast;
 pub mod yank;

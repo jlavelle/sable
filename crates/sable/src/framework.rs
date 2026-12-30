@@ -22,6 +22,10 @@ use gpui::{
 };
 use serde::Serialize;
 
+pub use sable_core::toast::{
+    MAX_VISIBLE_TOASTS, ToastAction, ToastCard, ToastCountdown, ToastTone, VisibleToasts,
+    select_visible_toasts,
+};
 pub use sable_core::yank::{ControlId, ModalItem, SableTone, YankFormat, YankPayload};
 use sable_core::{
     core::{
@@ -5829,6 +5833,14 @@ pub trait ModalApp: Sized + 'static {
         None
     }
 
+    /// Floating notifications shown above the bottom-right corner without
+    /// changing pane bounds. Return entries in chronological order (oldest
+    /// first, newest last); timed holds with a countdown stay visible ahead
+    /// of transient cards.
+    fn toasts(&self) -> Vec<ToastCard<Self::Msg>> {
+        Vec::new()
+    }
+
     /// Public, non-sensitive state exposed under `app` in the harness
     /// and driver. Uncommitted Vim input can differ from this snapshot.
     fn observe(&self) -> serde_json::Value {
@@ -5991,13 +6003,15 @@ pub mod prelude {
             ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerField,
             DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FigureStyle, Fold, FrameError,
             InlineCellEdit, KeymapError, LeaderBinding, LeaderKeymap, LiveLog, LocalBinding,
-            LocalKeymap, ModalApp, ModalItem, OverlayId, OverlaySpec, ParagraphSpan, PickerEntry,
-            PickerSpec, RegionObservation, SableElement, SableTone, ScreenSpec, ShellCtx,
-            ShellEffect, ShellObservation, SourceOptions, SourceSyntax, SourceView, SpanStyle,
-            Subscription, SurfaceRole, TableColumn, TableOptions, TableRowState, TableScrollInfo,
-            TableSelection, TableSpec, TextFit, TextRole, TextSpan, TextState, TypeAlign,
-            TypeStyle, TypeWeight, UiFrame, VimEditor, YankFormat, YankPayload, YankSpec,
+            LocalKeymap, MAX_VISIBLE_TOASTS, ModalApp, ModalItem, OverlayId, OverlaySpec,
+            ParagraphSpan, PickerEntry, PickerSpec, RegionObservation, SableElement, SableTone,
+            ScreenSpec, ShellCtx, ShellEffect, ShellObservation, SourceOptions, SourceSyntax,
+            SourceView, SpanStyle, Subscription, SurfaceRole, TableColumn, TableOptions,
+            TableRowState, TableScrollInfo, TableSelection, TableSpec, TextFit, TextRole, TextSpan,
+            TextState, ToastAction, ToastCard, ToastCountdown, ToastTone, TypeAlign, TypeStyle,
+            TypeWeight, UiFrame, VimEditor, VisibleToasts, YankFormat, YankPayload, YankSpec,
             code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
+            select_visible_toasts,
         },
         shell::{PaneId, ScrollAlign, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
         theme::{Appearance, COLOR_TOKENS, ColorTokens, Rgba8, Theme},

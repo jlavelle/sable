@@ -4,7 +4,7 @@
 //! Application crates depend ONLY on `sable` (no dependency that reaches `gpui` except `sable`)
 //! and import `sable::prelude::*`.
 
-pub use sable_core::{core, shell, yank};
+pub use sable_core::{core, shell, toast, yank};
 
 pub mod driver;
 pub mod framework;
@@ -78,4 +78,6 @@ mod skill_doctest {
     #[cfg(feature = "testkit")]
     #[doc = include_str!("../../../skills/sable/references/testing.md")]
     mod testing {}
+    #[doc = include_str!("../../../skills/sable/references/toasts.md")]
+    mod toasts {}
 }
