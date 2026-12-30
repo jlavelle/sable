@@ -349,6 +349,10 @@ enum Ink {
     Link { style: SpanStyle, focused: bool },
 }
 
+pub(crate) fn inline_code_fill(colors: &crate::theme::ThemeColors) -> gpui::Hsla {
+    colors.bg_sunken.alpha(0.55)
+}
+
 #[derive(IntoElement)]
 struct Paragraph(TypeStyle, Vec<(Ink, String)>);
 
@@ -380,7 +384,8 @@ impl Paragraph {
                 SpanStyle::Strong => run.font.weight = FontWeight::BOLD,
                 SpanStyle::Code => {
                     run.font.family = cx.theme().metrics.font_mono.clone();
-                    run.background_color = Some(c.bg_deep);
+                    run.color = c.secondary;
+                    run.background_color = Some(inline_code_fill(c));
                 }
                 SpanStyle::Accent => {
                     run.color = c.link;
@@ -1024,6 +1029,71 @@ mod tests {
                         check(
                             run.color,
                             run.background_color.map_or(surface, |bg| surface.blend(bg)),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn inline_code_uses_secondary_ink_and_subtle_fill_in_both_themes() {
+        let app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            crate::theme::init(cx);
+            for theme in ["nebula-dark", "nebula-light"] {
+                assert!(cx.select_theme(theme));
+                let c = &cx.theme().colors;
+                let mono = cx.theme().metrics.font_mono.clone();
+                let subtle = inline_code_fill(c);
+                assert_ne!(
+                    subtle, c.bg_deep,
+                    "{theme}: inline code must not use harsh bg_deep fill"
+                );
+                let style = TypeStyle {
+                    fit: TextFit::Wrap,
+                    ..TypeStyle::new(TextRole::Body)
+                };
+                let paragraph = Paragraph(
+                    style,
+                    vec![
+                        (Ink::Text(SpanStyle::Plain), "Run ".into()),
+                        (Ink::Text(SpanStyle::Code), "cargo test".into()),
+                        (Ink::Text(SpanStyle::Plain), " then inspect ".into()),
+                        (Ink::Text(SpanStyle::Code), "幅の広いコード".into()),
+                    ],
+                );
+                let (_, runs) = paragraph.runs(cx);
+                let code_runs: Vec<_> = runs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i == 1 || *i == 3)
+                    .map(|(_, r)| r)
+                    .collect();
+                assert_eq!(code_runs.len(), 2);
+                for run in code_runs {
+                    assert_eq!(run.font.family, mono, "{theme}: inline code must be mono");
+                    assert_eq!(
+                        run.color, c.secondary,
+                        "{theme}: inline code must use secondary ink"
+                    );
+                    assert_eq!(
+                        run.background_color,
+                        Some(subtle),
+                        "{theme}: inline code must use subtle fill"
+                    );
+                    for base in [
+                        c.bg,
+                        c.bg_sunken,
+                        c.surface,
+                        c.surface.blend(crate::target::focus_fill(c)),
+                    ] {
+                        let rendered_bg = base.blend(subtle);
+                        let (a, b) = (luminance(run.color), luminance(rendered_bg));
+                        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                        assert!(
+                            ratio >= 4.5,
+                            "{theme}: secondary on subtle fill over {base:?} measured {ratio}"
                         );
                     }
                 }

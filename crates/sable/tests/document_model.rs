@@ -328,24 +328,6 @@ impl Model {
 
     fn wheel(&mut self, dy: f32) {
         self.scroll_to(self.offset - dy);
-        let (top, bottom) = self.place(self.focus);
-        if self.is_seen((self.focus, top, bottom)) {
-            return;
-        }
-        if self.range.is_some() {
-            self.reveal();
-            return;
-        }
-        let whole = |(_, top, bottom): &(usize, f32, f32)| {
-            *top >= self.offset && *bottom <= self.offset + VIEW
-        };
-        let mut whole = self.places().into_iter().filter(whole);
-        let next = if top < self.offset {
-            whole.next()
-        } else {
-            whole.next_back()
-        };
-        self.focus = next.unwrap().0;
     }
 
     /// The rows from one end of the range to the other.
@@ -388,9 +370,21 @@ impl Model {
         let after = self.places();
         let now = |id: usize| after.iter().find(|place| place.0 == id);
         if let Some(focus) = now(self.focus) {
-            self.scroll_to(focus.1 - (before[at].1 - self.offset));
-            if focus.2 - focus.1 > before[at].2 - before[at].1 {
-                self.reveal();
+            let focus_in_view = before[at].2 > self.offset && before[at].1 < self.offset + VIEW;
+            if focus_in_view {
+                self.scroll_to(focus.1 - (before[at].1 - self.offset));
+                if focus.2 - focus.1 > before[at].2 - before[at].1 {
+                    self.reveal();
+                }
+            } else {
+                let held = before
+                    .iter()
+                    .filter(|place| place.2 > self.offset)
+                    .find_map(|place| Some((place.1, now(place.0)?.1)));
+                if self.offset > 0. || self.end.is_some() {
+                    let shift = held.map_or(0., |(was, is)| is - was);
+                    self.scroll_to(self.offset + shift);
+                }
             }
         } else {
             let held = before
@@ -514,12 +508,16 @@ impl Pair {
             Op::Down(n) => {
                 let n = below.min(*n);
                 h.dispatch_key_tokens(&"j ".repeat(n));
-                model.step(n as isize);
+                for _ in 0..n {
+                    model.step(1);
+                }
             }
             Op::Up(n) => {
                 let n = above.min(*n);
                 h.dispatch_key_tokens(&"k ".repeat(n));
-                model.step(-(n as isize));
+                for _ in 0..n {
+                    model.step(-1);
+                }
             }
             Op::End => {
                 h.dispatch_key_tokens("shift-g");
@@ -732,17 +730,24 @@ impl Pair {
         prop_assert_eq!(seen.selection_counts[LIST], model.marks.len());
         prop_assert!(seen.invariants_ok, "{:?}", seen.invariant_errors);
 
-        let row = seen.target_bounds[&seen.focused_id];
-        let view = row.clip.unwrap();
         let (top, bottom) = model.place(model.focus);
-        let (is, wanted) = (row.bounds.y - view.y, top - model.offset);
-        prop_assert!(
-            (is - wanted).abs() < 0.6,
-            "the row is at {is}, not {wanted}"
-        );
-        prop_assert!((row.bounds.h - (bottom - top)).abs() < 1.);
-        if moved {
-            prop_assert!(row.fully_visible, "{row:?}");
+        if let Some(row) = seen.target_bounds.get(&seen.focused_id) {
+            let view = row.clip.unwrap();
+            let (is, wanted) = (row.bounds.y - view.y, top - model.offset);
+            prop_assert!(
+                (is - wanted).abs() < 0.6,
+                "the row is at {is}, not {wanted}"
+            );
+            prop_assert!((row.bounds.h - (bottom - top)).abs() < 1.);
+            if moved {
+                prop_assert!(row.fully_visible, "{row:?}");
+            }
+        } else {
+            prop_assert!(!moved, "moved focus `{}` must be visible", seen.focused_id);
+            let bounds = seen
+                .focused_bounds
+                .expect("focused row stays mounted in virtualized lists");
+            prop_assert!((bounds.h - (bottom - top)).abs() < 1.);
         }
         let status = &seen.table_scroll_status[LIST];
         let shown = model.places();
@@ -762,6 +767,24 @@ impl Pair {
         let commented: Vec<_> = model.commented.iter().map(usize::to_string).collect();
         prop_assert_eq!(h.read_app(|app| app.commented.clone()), commented);
         Ok(())
+    }
+}
+
+#[test]
+fn refiltering_while_focus_is_scrolled_away_does_not_snap_viewport() {
+    let ops = [
+        Op::Filter(Some("other")),
+        Op::Down(4),
+        Op::Wheel(64.0),
+        Op::Mark,
+        Op::Escape,
+        Op::Filter(None),
+    ];
+    let mut pair = Pair::new((0..90).map(|id| 1 + id * 59 % 11 % 6).collect(), false);
+    for (at, op) in ops.iter().enumerate() {
+        let moved = pair.run(op);
+        pair.check(moved)
+            .unwrap_or_else(|e| panic!("step {at}, {op:?}: {e}"));
     }
 }
 

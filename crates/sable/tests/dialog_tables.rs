@@ -18,7 +18,7 @@ impl ModalItem for Print {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 enum Place {
     #[default]
     Dialog,
@@ -236,7 +236,7 @@ fn a_column_without_a_width_keeps_room_for_its_text() {
 }
 
 #[test]
-fn scrolling_a_dialog_moves_focus_to_a_row_that_can_be_seen() {
+fn scrolling_a_dialog_preserves_focus_on_wheel_and_moves_on_page() {
     let places = [Place::Dialog, Place::Short, Place::Filled, Place::Area];
     for (place, width) in places.into_iter().flat_map(|p| [(p, 320.), (p, 640.)]) {
         let app = Desk {
@@ -249,13 +249,28 @@ fn scrolling_a_dialog_moves_focus_to_a_row_that_can_be_seen() {
         assert!(h.observe().focused_id.starts_with("held:row:"));
         let (x, y) = h.assert_overlay_visible().center();
         for step in ["g g", "wheel down", "ctrl-d", "wheel up", "ctrl-u"] {
+            let before = h.observe().focused_id;
             match step {
-                "wheel down" => h.scroll_at(x, y, 0., -300.),
-                "wheel up" => h.scroll_at(x, y, 0., 300.),
-                keys => h.dispatch_key_tokens(keys),
+                "wheel down" => {
+                    h.scroll_at(x, y, 0., -300.);
+                    assert_eq!(h.observe().focused_id, before, "{place:?} {width} {step}");
+                    assert_eq!(
+                        h.observe().status_msg,
+                        "↑ Focus above · zz to return",
+                        "{place:?} {width} {step}"
+                    );
+                }
+                "wheel up" => {
+                    h.scroll_at(x, y, 0., 300.);
+                    assert_eq!(h.observe().focused_id, before, "{place:?} {width} {step}");
+                }
+                keys => {
+                    h.dispatch_key_tokens(keys);
+                    let id = h.observe().focused_id;
+                    h.assert_target_visible(&id);
+                }
             }
             let id = h.observe().focused_id;
-            h.assert_target_visible(&id);
             h.assert_invariants(step);
             h.dispatch_key_tokens("enter");
             let opened = h.read_app(|a| a.opened);

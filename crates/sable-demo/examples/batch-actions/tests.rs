@@ -247,27 +247,18 @@ fn a_range_started_in_a_cell_keeps_the_cell_copy_and_escape_hints() {
 }
 
 #[test]
-fn a_wheel_gesture_cannot_leave_the_next_mark_offscreen() {
+fn a_wheel_gesture_preserves_focus_and_surfaces_edge_pill() {
     let mut h = ShellTestHarness::with_viewport(Desk::default(), 320., 360.);
     let item = h.assert_target_visible("reports:row:184");
+    let before = h.observe().focused_id;
     h.scroll_at(item.center().0, item.center().1, 0., -500.);
     let frame = h.observe();
-    let first = MORNING
-        .iter()
-        .map(|report| report.number)
-        .find(|number| {
-            frame
-                .target_bounds
-                .get(&format!("reports:row:{number}"))
-                .is_some_and(|t| t.fully_visible)
-        })
-        .unwrap();
-    assert_ne!(first, 185);
-    assert_eq!(frame.focused_id, format!("reports:check:{first}"));
-    h.assert_target_visible(&frame.focused_id);
+    assert_eq!(frame.focused_id, before);
+    assert_eq!(frame.status_msg, "↑ Focus above · zz to return");
     h.assert_invariants("after wheel");
-    h.dispatch_key_tokens("x , r");
-    assert_eq!(h.observe().app["review"], serde_json::json!([first]));
+    h.dispatch_key_tokens("z z");
+    h.assert_target_visible(&before);
+    h.assert_invariants("after zz");
 }
 
 #[test]

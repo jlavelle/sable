@@ -124,23 +124,18 @@ fn wheel_and_pan_respect_their_own_axes() {
 }
 
 #[test]
-fn wheel_never_activates_a_hidden_copy_action() {
+fn wheel_preserves_focus_and_surfaces_edge_pill_for_copy_action() {
     let mut h = article(600., 450.);
     h.dispatch_key_tokens("j");
     assert_eq!(h.observe().focused_id, "copy-original");
     h.scroll_at(175., 180., 0., -800.);
-    let target = h.observe().focused_id;
-    assert_ne!(target, "copy-original");
-    h.assert_target_visible(&target);
-    h.assert_invariants(&target);
-    h.dispatch_key_tokens("enter");
-    assert_ne!(h.clipboard_text().as_deref(), Some(ORIGINAL));
-    h.dispatch_key_tokens("shift-g j");
-    assert_eq!(h.observe().focused_id, "copy-fix");
-    h.scroll_at(158., 380., 0., 800.);
+    assert_eq!(h.observe().focused_id, "copy-original");
+    assert_eq!(h.observe().status_msg, "↑ Focus above · zz to return");
+    h.assert_invariants("wheel-down-detached");
+    h.dispatch_key_tokens("z z");
     assert_eq!(h.observe().focused_id, "copy-original");
     h.assert_target_visible("copy-original");
-    h.assert_invariants("copy-original");
+    h.assert_invariants("copy-original-returned");
     h.dispatch_key_tokens("enter");
     assert_eq!(h.clipboard_text().as_deref(), Some(ORIGINAL));
 }

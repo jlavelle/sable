@@ -376,6 +376,7 @@ pub struct ModalShell<A: ModalApp> {
     replays_keys: bool,
     last_field: String,
     focus_restored: bool,
+    focus_detached: bool,
     region_reveal: Option<RegionReveal>,
     cell_editor: Entity<VimInputState>,
     pub status_msg: String,
@@ -595,6 +596,7 @@ impl<A: ModalApp> ModalShell<A> {
             replays_keys: false,
             last_field: String::new(),
             focus_restored: false,
+            focus_detached: false,
             region_reveal: None,
             cell_editor,
             status_msg: String::new(),
@@ -3552,6 +3554,7 @@ impl<A: ModalApp> ModalShell<A> {
     fn set_focus_id(&mut self, id: String, cx: &mut Context<Self>) {
         self.want_x = None;
         self.want_y = None;
+        self.focus_detached = false;
         if self.assign_focus(id) {
             self.arrive_at(&self.focused_id.clone());
             self.reveal_focused_in_scroll(cx);
@@ -3787,7 +3790,8 @@ impl<A: ModalApp> ModalShell<A> {
                 if !reflow && shell.bounds_book.scrolled_since_paint(&clip, &handle) != 0. {
                     return;
                 }
-                if reflow {
+                if reflow && (!shell.focus_detached || new_focus) {
+                    shell.focus_detached = false;
                     let offset = handle.offset();
                     shell.reveal_focused_in_scroll(cx);
                     if handle.offset() != offset {
@@ -3795,29 +3799,28 @@ impl<A: ModalApp> ModalShell<A> {
                     }
                 } else if !in_field
                     && !shell.bounds_book.is_visible(&id)
-                    && let Some(clip) = shell.bounds_book.hiding_clip(&id)
+                    && let Some(_clip) = shell.bounds_book.hiding_clip(&id)
                 {
-                    if shell.mode.is_quiescent() || matches!(shell.mode, ModalMode::Hint(_)) {
-                        // Wheel scrolling has already changed the measured bounds.
-                        let above = shell
-                            .bounds_book
-                            .get(&id)
-                            .zip(shell.bounds_book.get_clip(&clip))
-                            .is_some_and(|(item, view)| item.y < view.y);
-                        shell.track_focus_after_scroll(&clip, 0., above);
-                        if shell.focused_id != id {
-                            cx.notify();
-                        }
-                    } else if matches!(
-                        shell.focused_control().map(|c| &c.kind),
-                        Some(TargetKind::VimField { .. } | TargetKind::CollectionRow { .. })
-                    ) {
+                    if matches!(shell.mode, ModalMode::VimEdit { .. })
+                        && matches!(
+                            shell.focused_control().map(|c| &c.kind),
+                            Some(TargetKind::VimField { .. })
+                        )
+                    {
                         let offset = handle.offset();
+                        shell.focus_detached = false;
                         shell.reveal_focused_in_scroll(cx);
                         if handle.offset() != offset {
                             cx.notify();
                         }
+                    } else if !shell.focus_detached {
+                        // Wheel scrolling preserves focus and surfaces the edge pill.
+                        shell.focus_detached = true;
+                        cx.notify();
                     }
+                } else if shell.focus_detached && shell.focused_scroll_edge().is_none() {
+                    shell.focus_detached = false;
+                    cx.notify();
                 }
             });
         });
@@ -3996,7 +3999,8 @@ impl<A: ModalApp> ModalShell<A> {
                     break;
                 }
                 // Only a single step leaves the rows.
-                if count > 1 {
+                if count > 1 || self.focus_detached {
+                    self.focus_detached = false;
                     self.reveal_focused_in_scroll(cx);
                     cx.notify();
                     break;
@@ -4166,6 +4170,10 @@ impl<A: ModalApp> ModalShell<A> {
                         self.want_x = want;
                         self.want_y = None;
                     }
+                } else if self.focus_detached {
+                    self.focus_detached = false;
+                    self.reveal_focused_in_scroll(cx);
+                    cx.notify();
                 }
                 continue;
             }
@@ -4371,6 +4379,33 @@ impl<A: ModalApp> ModalShell<A> {
                 self.open_or_activate(cx);
             }
         }
+    }
+
+    /// Direction and hiding clip rect when focus is scrolled out of view.
+    fn focused_scroll_edge(&self) -> Option<(Dir2D, Rect2D)> {
+        if self.reading.is_some() {
+            return None;
+        }
+        let ctrl = self.focused_control()?;
+        let mut rect = self.bounds_book.get(ctrl.id.as_str())?;
+        let mut clip_id = ctrl.scroll_clip.clone();
+        while let Some(id) = clip_id {
+            if let Some(handle) = self.clip_scroll(&id) {
+                rect.y += self.bounds_book.scrolled_since_paint(&id, handle);
+            }
+            if let Some(area) = self.bounds_book.get_clip(&id)
+                && !is_rect_visible_in_clip(rect, area)
+            {
+                let dir = if rect.center().1 < area.center().1 {
+                    Dir2D::Up
+                } else {
+                    Dir2D::Down
+                };
+                return Some((dir, area));
+            }
+            clip_id = self.bounds_book.clip_parent(&id);
+        }
+        None
     }
 
     fn focus_scrolled_away(&self) -> bool {
@@ -5009,6 +5044,16 @@ impl<A: ModalApp> ModalShell<A> {
     }
 
     pub fn scroll_content_by(&mut self, scroll_id: &str, delta_px: f32, cx: &mut Context<Self>) {
+        self.scroll_content_by_mode(scroll_id, delta_px, true, cx);
+    }
+
+    fn scroll_content_by_mode(
+        &mut self,
+        scroll_id: &str,
+        delta_px: f32,
+        track_focus: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(handle) = self.content_scrolls.get(scroll_id) else {
             return;
         };
@@ -5018,7 +5063,12 @@ impl<A: ModalApp> ModalShell<A> {
         handle.set_offset(point(handle.offset().x, px(-new_off_px)));
         let clip = content_clip_id(scroll_id);
         let moved = self.bounds_book.scrolled_since_paint(&clip, handle);
-        self.track_focus_after_scroll(&clip, moved, new_off_px >= old_off_px);
+        if track_focus {
+            self.focus_detached = false;
+            self.track_focus_after_scroll(&clip, moved, new_off_px >= old_off_px);
+        } else {
+            self.focus_detached = self.focused_scroll_edge().is_some();
+        }
         cx.notify();
     }
 
@@ -5045,6 +5095,7 @@ impl<A: ModalApp> ModalShell<A> {
         handle.set_offset(point(handle.offset().x, px(-clamped_off_px)));
         let clip = content_clip_id(scroll_id);
         let moved = self.bounds_book.scrolled_since_paint(&clip, handle);
+        self.focus_detached = false;
         self.track_focus_after_scroll(&clip, moved, clamped_off_px <= SCROLL_EDGE_EPS_PX);
         cx.notify();
     }
@@ -5347,8 +5398,17 @@ impl<A: ModalApp> ModalShell<A> {
         }
     }
 
+    /// Scroll the nearest area around the focus by a line step without moving focus.
+    fn scroll_line_preserving_focus(&mut self, dir: Dir2D, count: usize, cx: &mut Context<Self>) {
+        self.scroll_around_step(dir, count, 28., cx);
+    }
+
     /// Scroll the nearest area around the focus that can still move that way.
     fn scroll_around(&mut self, dir: Dir2D, count: usize, cx: &mut Context<Self>) {
+        self.scroll_around_step(dir, count, 64., cx);
+    }
+
+    fn scroll_around_step(&mut self, dir: Dir2D, count: usize, step: f32, cx: &mut Context<Self>) {
         let forward = matches!(dir, Dir2D::Down | Dir2D::Right);
         if dir.is_horizontal() {
             let y = self
@@ -5361,7 +5421,7 @@ impl<A: ModalApp> ModalShell<A> {
             }
             return;
         }
-        let delta = 64. * count as f32 * if forward { 1. } else { -1. };
+        let delta = step * count.max(1) as f32 * if forward { 1. } else { -1. };
         let can_move = |handle: &ScrollHandle| {
             let scroll = ContentScrollInfo::measure(handle);
             if forward {
@@ -5372,14 +5432,12 @@ impl<A: ModalApp> ModalShell<A> {
         };
         if let Some(ctrl) = self.focused_control()
             && let Some(handle) = ctrl.row_table().and_then(|id| self.table_scrolls.get(id))
-            && let Some(clip) = ctrl.scroll_clip.clone()
             && can_move(handle)
         {
             let scroll = ContentScrollInfo::measure(handle);
             let next = (scroll.offset_px + delta).clamp(0., scroll.max_offset_px);
             handle.set_offset(point(handle.offset().x, px(-next)));
-            let moved = self.bounds_book.scrolled_since_paint(&clip, handle);
-            self.track_focus_after_scroll(&clip, moved, forward);
+            self.focus_detached = self.focused_scroll_edge().is_some();
             cx.notify();
             return;
         }
@@ -5388,7 +5446,7 @@ impl<A: ModalApp> ModalShell<A> {
             .filter_map(|clip| content_scroll_id_from_clip(&clip).map(str::to_owned))
             .find(|id| self.content_scrolls.get(id).is_some_and(can_move));
         if let Some(id) = around.or_else(|| self.active_scroll_id()) {
-            self.scroll_content_by(&id, delta, cx);
+            self.scroll_content_by_mode(&id, delta, false, cx);
         }
     }
 
@@ -7360,8 +7418,18 @@ impl<A: ModalApp> ModalShell<A> {
                     match (raw, ks.modifiers.control, ch) {
                         ("d", true, _) => return self.scroll_content_page(id, 0.5, cx),
                         ("u", true, _) => return self.scroll_content_page(id, -0.5, cx),
-                        (_, _, Some('J')) => return self.scroll_content_by(id, 64.0, cx),
-                        (_, _, Some('K')) => return self.scroll_content_by(id, -64.0, cx),
+                        ("e", true, _) => {
+                            return self.scroll_content_by_mode(id, 28.0, false, cx);
+                        }
+                        ("y", true, _) => {
+                            return self.scroll_content_by_mode(id, -28.0, false, cx);
+                        }
+                        (_, _, Some('J')) => {
+                            return self.scroll_content_by_mode(id, 64.0, false, cx);
+                        }
+                        (_, _, Some('K')) => {
+                            return self.scroll_content_by_mode(id, -64.0, false, cx);
+                        }
                         _ => {}
                     }
                 }
@@ -7487,17 +7555,14 @@ impl<A: ModalApp> ModalShell<A> {
                     };
                     if let Some(al) = align
                         && let Some(ctrl) = self.focused_control()
-                        && let (Some(tid), Some(clip_id)) = (
-                            ctrl.table_id.or(ctrl.row_table()),
-                            ctrl.scroll_clip.as_deref(),
-                        )
+                        && let Some(clip_id) = ctrl.scroll_clip.clone()
                         && let (Some(handle), Some(rect), Some(clip)) = (
-                            self.table_scrolls.get(tid),
+                            self.clip_scroll(&clip_id),
                             self.bounds_book.get(ctrl.id.as_str()),
-                            self.bounds_book.get_clip(clip_id),
+                            self.bounds_book.get_clip(&clip_id),
                         )
                     {
-                        let moved = self.bounds_book.scrolled_since_paint(clip_id, handle);
+                        let moved = self.bounds_book.scrolled_since_paint(&clip_id, handle);
                         let next_y = compute_align_offset_y(
                             al,
                             rect.y + moved,
@@ -7508,6 +7573,11 @@ impl<A: ModalApp> ModalShell<A> {
                             logical(handle.max_offset().y).abs(),
                         );
                         handle.set_offset(point(handle.offset().x, px(next_y)));
+                        if let Some(parent) = self.bounds_book.clip_parent(&clip_id) {
+                            self.scroll_clips(Some(parent), rect, None);
+                        }
+                        self.focus_detached = false;
+                        cx.notify();
                     } else if matches!(ch, Some('a' | 'o' | 'c')) {
                         if self.focused_row_index().is_none()
                             && let Some(row) = self.focused_row_control()
@@ -7581,6 +7651,8 @@ impl<A: ModalApp> ModalShell<A> {
                 "u" => self.page_scroll_or_move(-0.5, Dir2D::Up, 6, cx),
                 "f" => self.page_scroll_or_move(0.9, Dir2D::Down, 12, cx),
                 "b" => self.page_scroll_or_move(-0.9, Dir2D::Up, 12, cx),
+                "e" => self.scroll_line_preserving_focus(Dir2D::Down, times, cx),
+                "y" => self.scroll_line_preserving_focus(Dir2D::Up, times, cx),
                 "p" => self.open_command_palette(cx),
                 "r" => {
                     self.redo(true, cx);
@@ -7845,6 +7917,7 @@ impl<A: ModalApp> ModalShell<A> {
                 }
             }
             if !self.focused_id.is_empty()
+                && !self.focus_detached
                 && let Some(ctrl) = self.focused_control()
                 && let Some(clip_id) = ctrl.scroll_clip.as_deref()
                 && !self.bounds_book.is_visible(&self.focused_id)
@@ -8303,6 +8376,15 @@ impl<A: ModalApp> ModalShell<A> {
             && (self.status_msg.is_empty() || reading.edge.is_some())
         {
             return reading.help().to_owned();
+        }
+        if self.status_msg.is_empty()
+            && self.mode.is_quiescent()
+            && let Some((dir, _)) = self.focused_scroll_edge()
+        {
+            return match dir {
+                Dir2D::Up => "↑ Focus above · zz to return".into(),
+                _ => "↓ Focus below · zz to return".into(),
+            };
         }
         if self.status_msg.is_empty()
             && let ModalMode::VimEdit { submode } = self.mode
@@ -9738,8 +9820,15 @@ impl<A: ModalApp> ModalShell<A> {
                             "Go to the first or last item, or to either end of the text".into(),
                         ),
                         ("Ctrl+d Ctrl+u".into(), "Move half a page".into()),
+                        (
+                            "Ctrl+e Ctrl+y".into(),
+                            "Scroll a line without moving focus".into(),
+                        ),
                         ("Ctrl+h j k l".into(), "Move to the next pane".into()),
-                        ("H J K L".into(), "Scroll the area around the focus".into()),
+                        (
+                            "H J K L".into(),
+                            "Scroll the area without moving focus".into(),
+                        ),
                         (
                             "f".into(),
                             "Jump to any visible control by its tag. F moves the focus only".into(),
@@ -10865,7 +10954,7 @@ impl<A: ModalApp> Render for ModalShell<A> {
             .focused_row()
             .and_then(|(table, _)| self.logs.get(&format!("clip:table:{table}")))
             .is_some_and(|log| log.window.borrow().found_cursor);
-        let moved = previous_index != index && !held || found;
+        let moved = !self.focus_detached && (previous_index != index && !held || found);
         self.settle_tails();
         let log = self.focused_control().and_then(|c| c.row_table());
         let log = log.and_then(|table| self.logs.get(&format!("clip:table:{table}")));
@@ -11141,6 +11230,46 @@ impl<A: ModalApp> Render for ModalShell<A> {
         }
         if let ModalMode::Hint(session) = &self.mode {
             root = root.child(HintOverlay::new(session.clone(), self.bounds_book.clone()));
+        }
+        if self.mode.is_quiescent()
+            && let Some((dir, clip_rect)) = self.focused_scroll_edge()
+        {
+            let label = match dir {
+                Dir2D::Up => "↑ Focus above · zz to return",
+                _ => "↓ Focus below · zz to return",
+            };
+            let colors = &cx.theme().colors;
+            let pill_y = match dir {
+                Dir2D::Up => (clip_rect.y + 6.).max(2.),
+                _ => (clip_rect.bottom() - 26.).max(clip_rect.y + 2.),
+            };
+            let pill = div()
+                .id("sable-focus-edge-pill")
+                .px(px(10.))
+                .py(px(3.))
+                .rounded(px(12.))
+                .bg(colors.overlay)
+                .border_color(colors.overlay_border)
+                .border(stroke(1.))
+                .shadow(overlay_shadow(colors.shadow_overlay))
+                .text_size(px(11.5))
+                .line_height(px(15.))
+                .text_color(colors.fg_alt)
+                .whitespace_nowrap()
+                .child(label);
+            root = root.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(pill_y))
+                        .left(px(clip_rect.x + 8.))
+                        .w(px((clip_rect.w - 16.).max(80.)))
+                        .flex()
+                        .justify_center()
+                        .child(pill),
+                )
+                .with_priority(60),
+            );
         }
         if let ModalMode::Resize { horizontal_slot } = self.mode {
             let colors = &cx.theme().colors;

@@ -16,7 +16,8 @@ Pages, dialogs, confirmations and drawers share these keys. Pickers keep their o
 | `{ }` | Previous or next section, table or card |
 | `gg G` | First or last row or line |
 | `Ctrl+d u` | Half a page |
-| `H J K L` | Scrolls the area |
+| `Ctrl+e y` | Scrolls a line (keeps focus) |
+| `H J K L` | Scrolls the area (keeps focus; `zz` returns) |
 | `Alt+j k` | Moves an item |
 | `f` | Jumps to a control |
 | `Space` | [Command menu](app-wide.md) |
@@ -47,8 +48,8 @@ fn alerts(ui: &mut UiFrame<()>, on: bool) -> El {
 ## Connect the rest
 
 - A table row takes `o` from its activation message.
-- `ui.editable_list_row` takes one message for each direction of `Alt+j` and `Alt+k`. [Key the row](collections.md) by what it is, so focus follows a second press.
-- `on_undo` and `on_redo` return the app’s messages. For several changes, call `ctx.record_change()` for each. In a dialog `u` reaches only changes made there.
+- `ui.editable_list_row` takes a message per direction for `Alt+j`/`Alt+k`. [Key the row](collections.md) so focus follows.
+- `on_undo`/`on_redo` return app messages. Call `ctx.record_change()` per change. Dialog `u` is local.
 
 ## Check
 
