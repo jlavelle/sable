@@ -190,3 +190,50 @@ fn a_link_with_marked_words_is_still_one_link() {
     h.dispatch_key_tokens(&keys);
     h.read_app(|a| assert_eq!(a.0, ["why"; 4]));
 }
+
+#[derive(Default)]
+struct InlineNotice(usize);
+
+impl ModalApp for InlineNotice {
+    type Screen = &'static str;
+    type Msg = Msg;
+    fn screens(&self) -> Vec<ScreenSpec<Self::Screen>> {
+        Notice::default().screens()
+    }
+    fn local_keymap(&self, _: Self::Screen) -> LocalKeymap<Msg> {
+        LocalKeymap::new()
+    }
+    fn update(&mut self, _: Msg, _: &mut ShellCtx<Self::Screen, Msg>) {
+        self.0 += 1;
+    }
+    fn view(&self, _: Self::Screen, ui: &mut UiFrame<Msg>) -> El {
+        let action = ui.inline_action(
+            "stable:id",
+            "Open details",
+            TypeStyle::new(TextRole::Body),
+            YankPayload::inline("distinct payload"),
+            Msg::Press,
+        );
+        let text = TypeStyle {
+            fit: TextFit::End,
+            ..TypeStyle::new(TextRole::Body)
+        }
+        .text("Beside the action");
+        El::padded(El::row(vec![El::grow(text), action]))
+    }
+}
+
+#[test]
+fn inline_action_uses_its_id_and_payload_and_activates() {
+    let mut h = ShellTestHarness::with_viewport(InlineNotice::default(), 400., 520.);
+    assert_eq!(h.observe().focused_id, "stable:id");
+    assert!(h.screen_text().contains("Beside the action"));
+    h.dispatch_key_tokens("y y");
+    assert_eq!(h.clipboard_text().as_deref(), Some("distinct payload"));
+    h.dispatch_key_tokens("enter");
+    h.click_target("stable:id");
+    h.dispatch_key_tokens("f");
+    let keys = h.hint_keys_for("stable:id").unwrap();
+    h.dispatch_key_tokens(&keys);
+    h.read_app(|a| assert_eq!(a.0, 3));
+}

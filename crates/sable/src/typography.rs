@@ -487,6 +487,34 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
         style: TypeStyle,
         spans: Vec<ParagraphSpan<Msg>>,
     ) -> SableElement {
+        self.link_text(id, style, spans, None)
+    }
+
+    /// A compact text action with a stable ID and an independent yank payload.
+    pub fn inline_action(
+        &mut self,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        style: TypeStyle,
+        yank: YankPayload,
+        message: Msg,
+    ) -> SableElement {
+        let id = id.into();
+        self.link_text(
+            &id,
+            style,
+            vec![ParagraphSpan::link("", label, message)],
+            Some(yank),
+        )
+    }
+
+    fn link_text(
+        &mut self,
+        id: &str,
+        style: TypeStyle,
+        spans: Vec<ParagraphSpan<Msg>>,
+        inline_yank: Option<YankPayload>,
+    ) -> SableElement {
         let paragraph: Rc<str> = id.into();
         let mut inks = Vec::new();
         let mut links = Vec::new();
@@ -498,12 +526,20 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
             match span {
                 ParagraphSpan::Text(span) => inks.push((Ink::Text(span.style), text)),
                 ParagraphSpan::Link(link) => {
-                    let id = format!("{paragraph}:{}", link.key);
+                    let id = if inline_yank.is_some() {
+                        paragraph.to_string()
+                    } else {
+                        format!("{paragraph}:{}", link.key)
+                    };
                     let mut ctrl = self.blank_control(
                         ControlId::new(&id),
                         link.text.clone(),
                         link.text.to_lowercase(),
-                        YankSpec::payload(YankPayload::inline(&link.text)),
+                        YankSpec::payload(
+                            inline_yank
+                                .clone()
+                                .unwrap_or_else(|| YankPayload::inline(&link.text)),
+                        ),
                         TargetKind::Action,
                         Some(link.message.clone()),
                     );
@@ -530,6 +566,7 @@ impl<Msg: Clone + 'static> UiFrame<'_, Msg> {
         SableElement::from_any(
             LinkText {
                 id: paragraph,
+                inline: inline_yank.is_some(),
                 paragraph: text,
                 links,
                 book: env.bounds_book.clone(),
@@ -555,6 +592,7 @@ struct PlacedLink<Msg> {
 struct LinkText<Msg: Clone + 'static> {
     id: Rc<str>,
     paragraph: Paragraph,
+    inline: bool,
     links: Vec<PlacedLink<Msg>>,
     book: BoundsBook,
     clip: Option<String>,
@@ -646,9 +684,13 @@ impl<Msg: Clone + 'static> RenderOnce for LinkText<Msg> {
         )
         .absolute()
         .inset_0();
+        let container = if self.inline {
+            container.flex_shrink_0().whitespace_nowrap()
+        } else {
+            container.w_full()
+        };
         container
             .relative()
-            .w_full()
             .id(SharedString::from(format!("paragraph:{}", self.id)))
             .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                 down.read(cx).set(Some(down_at(ev.position)));
