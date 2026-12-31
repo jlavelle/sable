@@ -330,6 +330,7 @@ pub struct TableSpec<T: ModalItem, Msg> {
     group: Option<fn(&T) -> String>,
     counts: fn(&T) -> bool,
     block: Option<fn(&T) -> Option<&str>>,
+    block_gutter: f32,
     tight_rows: bool,
 }
 
@@ -341,6 +342,7 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
             group: None,
             counts: |_| true,
             block: None,
+            block_gutter: 0.,
             tight_rows: false,
         }
     }
@@ -368,6 +370,13 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
     /// [UiFrame::live_list_with].
     pub fn in_blocks(mut self, name: fn(&T) -> Option<&str>) -> Self {
         self.block = Some(name);
+        self
+    }
+
+    /// Leave this many logical pixels at the left of each block unshaded.
+    /// Row content and focus rings stay in place.
+    pub fn block_gutter(mut self, width: f32) -> Self {
+        self.block_gutter = width.max(0.);
         self
     }
 
@@ -4131,7 +4140,7 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
                     let layer = |color| {
                         div()
                             .absolute()
-                            .left_0()
+                            .left(px(spec.block_gutter))
                             .right_0()
                             .top(reach(goes_up))
                             .bottom(reach(goes_down))

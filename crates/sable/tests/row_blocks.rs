@@ -21,7 +21,11 @@ impl ModalItem for Line {
     }
 }
 
+const WIDTH: f32 = 700.;
+const GUTTER: f32 = 56.;
+
 struct Log {
+    gutter: bool,
     lines: Vec<Line>,
     is_live: bool,
     is_joined: bool,
@@ -33,6 +37,7 @@ impl Default for Log {
         let lines = calls.into_iter().enumerate();
         Self {
             lines: lines.map(|(id, call)| Line { id, call }).collect(),
+            gutter: false,
             is_live: false,
             is_joined: true,
         }
@@ -41,6 +46,7 @@ impl Default for Log {
 
 #[derive(Clone)]
 enum Msg {
+    Gutter,
     Live(bool),
     Joined(bool),
     Open,
@@ -66,6 +72,7 @@ impl ModalApp for Log {
     }
     fn update(&mut self, msg: Msg, _: &mut ShellCtx<Self::Screen, Msg>) {
         match msg {
+            Msg::Gutter => self.gutter = true,
             Msg::Live(is_live) => self.is_live = is_live,
             Msg::Joined(is_joined) => self.is_joined = is_joined,
             Msg::Open => {}
@@ -75,6 +82,9 @@ impl ModalApp for Log {
         let mut spec = TableSpec::new("log", Vec::new());
         if self.is_joined {
             spec = spec.in_blocks(|line: &Line| line.call);
+            if self.gutter {
+                spec = spec.block_gutter(GUTTER);
+            }
         }
         let draw =
             |line: &Line, _: &mut UiFrame<'_, Msg>| SableElement::text(format!("line {}", line.id));
@@ -90,7 +100,7 @@ impl ModalApp for Log {
 }
 
 fn harness() -> ShellTestHarness<Log> {
-    let mut h = ShellTestHarness::with_viewport(Log::default(), 700., 500.);
+    let mut h = ShellTestHarness::with_viewport(Log::default(), WIDTH, 500.);
     h.run_frame();
     h
 }
@@ -142,4 +152,44 @@ fn a_row_of_a_block_keeps_its_own_focus_range_and_copy() {
     h.dispatch_key_tokens("shift-v j y");
     assert_eq!(h.clipboard_text().as_deref(), Some("line 3\nline 4"));
     h.assert_invariants("a range across two blocks");
+}
+
+fn block_sides(h: &mut ShellTestHarness<Log>) -> (f32, f32) {
+    let row = h.target_bounds("log:row:2");
+    h.cx.update(|window, _| {
+        let scale = f32::from(window.viewport_size().width) * window.scale_factor() / WIDTH;
+        let middle = (row.y + row.h / 2.) * scale;
+        let block = window
+            .painted_quads()
+            .into_iter()
+            .map(|q| q.bounds)
+            .find(|b| {
+                b.origin.y.0 <= middle
+                    && b.origin.y.0 + b.size.height.0 > middle
+                    && b.size.height.0 < row.h * 2. * scale
+                    && b.size.width.0 > WIDTH * scale / 2.
+            })
+            .expect("a block behind the middle line");
+        (
+            block.origin.x.0 / scale,
+            (block.origin.x.0 + block.size.width.0) / scale,
+        )
+    })
+}
+
+#[test]
+fn a_gutter_moves_only_the_left_edge_of_the_block() {
+    for is_live in [false, true] {
+        let mut h = harness();
+        h.dispatch_app_msg(Msg::Live(is_live));
+        h.run_frame();
+        let row = h.target_bounds("log:row:2");
+        let (left, right) = block_sides(&mut h);
+        h.dispatch_app_msg(Msg::Gutter);
+        h.run_frame();
+        let (after, end) = block_sides(&mut h);
+        assert!((after - left - GUTTER).abs() < 0.1, "{left} to {after}");
+        assert!((right - end).abs() < 0.1);
+        assert_eq!(h.target_bounds("log:row:2"), row);
+    }
 }
