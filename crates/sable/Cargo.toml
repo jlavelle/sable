@@ -20,6 +20,7 @@ testkit = ["gpui/test-support"]
 anyhow = "1"
 async-channel = "2.5"
 gpui.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 gpui_platform = { workspace = true, optional = true }
 rusqlite = { version = "0.44", features = ["bundled"] }
 sable-core.workspace = true

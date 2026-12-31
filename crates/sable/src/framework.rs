@@ -40,6 +40,8 @@ pub use crate::primitives::ButtonStyle;
 mod command_bar;
 #[path = "live_log.rs"]
 mod live_log;
+#[path = "local_image.rs"]
+mod local_image;
 pub use crate::target::RegionObservation;
 use crate::{
     modal_shell::selection,
@@ -60,6 +62,7 @@ pub use command_bar::BarCommand;
 pub(crate) use command_bar::CommandBar;
 pub use live_log::LiveLog;
 pub(crate) use live_log::LogState;
+pub use local_image::{ImageFailure, LocalImage};
 
 /// An action name and an optional visible shortcut. A press stays bound to
 /// that action when leaving an editor reveals the shortcut. A new action
@@ -327,6 +330,7 @@ pub struct TableSpec<T: ModalItem, Msg> {
     group: Option<fn(&T) -> String>,
     counts: fn(&T) -> bool,
     block: Option<fn(&T) -> Option<&str>>,
+    tight_rows: bool,
 }
 
 impl<T: ModalItem, Msg> TableSpec<T, Msg> {
@@ -337,6 +341,7 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
             group: None,
             counts: |_| true,
             block: None,
+            tight_rows: false,
         }
     }
 
@@ -363,6 +368,13 @@ impl<T: ModalItem, Msg> TableSpec<T, Msg> {
     /// [UiFrame::live_list_with].
     pub fn in_blocks(mut self, name: fn(&T) -> Option<&str>) -> Self {
         self.block = Some(name);
+        self
+    }
+
+    /// Omit vertical padding between list rows, retaining the focus ring.
+    /// Applies to [UiFrame::list_with] and [UiFrame::live_list_with].
+    pub fn tight_rows(mut self) -> Self {
+        self.tight_rows = true;
         self
     }
 
@@ -2155,6 +2167,35 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
         self.region(name, child)
     }
 
+    /// Send a message when the child comes into view, even partway, and
+    /// again if it leaves and returns. Use a stable, unique ID per item.
+    /// A remounted child can send the message again, so check the cache
+    /// before starting a read.
+    pub fn on_visible(&self, id: &str, child: SableElement, message: Msg) -> SableElement {
+        let Some(env) = &self.env else {
+            return child;
+        };
+        let dispatch = env.dispatcher.clone();
+        let key = SharedString::from(format!("visible:{id}"));
+        let active = self.feedback_active_layer;
+        let view =
+            div()
+                .w_full()
+                .child(child.0)
+                .on_children_prepainted(move |children, window, cx| {
+                    let state =
+                        window.use_keyed_state(key.clone(), cx, |_, _| std::cell::Cell::new(false));
+                    let mask = window.content_mask().bounds;
+                    let visible = active && children.iter().any(|b| b.intersects(&mask));
+                    if !state.read(cx).replace(visible) && visible {
+                        let dispatch = dispatch.clone();
+                        let message = message.clone();
+                        window.defer(cx, move |window, cx| dispatch(message, window, cx));
+                    }
+                });
+        SableElement::from_any(view.into_any_element())
+    }
+
     /// Name a block for `ShellCtx::reveal_region` and pinned feedback. This
     /// measures the block inside its scroll area without making it a control.
     pub fn region(&self, name: &str, child: SableElement) -> SableElement {
@@ -3804,6 +3845,11 @@ impl<'a, Msg: Clone + 'static> UiFrame<'a, Msg> {
             (4., 4., 14., 3.)
         } else {
             (10., 10., 20., 6.)
+        };
+        let vertical = if options.list && spec.tight_rows {
+            0.
+        } else {
+            vertical
         };
         let gutter = if options.checkboxes { 22. } else { gutter };
         // The inset of a list also holds the mark of a row.
@@ -6002,16 +6048,16 @@ pub mod prelude {
             CaptureObservation, CaptureSpec, ClipboardImage, Closed, CodeBlockOptions,
             ConfirmOption, ConfirmSpec, ContentScrollInfo, ControlId, CustomModalSpec, DrawerField,
             DrawerSpec, EditableRowActions, Emitter, ExCommandSpec, FigureStyle, Fold, FrameError,
-            InlineCellEdit, KeymapError, LeaderBinding, LeaderKeymap, LiveLog, LocalBinding,
-            LocalKeymap, MAX_VISIBLE_TOASTS, ModalApp, ModalItem, OverlayId, OverlaySpec,
-            ParagraphSpan, PickerEntry, PickerSpec, RegionObservation, SableElement, SableTone,
-            ScreenSpec, ShellCtx, ShellEffect, ShellObservation, SourceOptions, SourceSyntax,
-            SourceView, SpanStyle, Subscription, SurfaceRole, TableColumn, TableOptions,
-            TableRowState, TableScrollInfo, TableSelection, TableSpec, TextFit, TextRole, TextSpan,
-            TextState, ToastAction, ToastCard, ToastCountdown, ToastTone, TypeAlign, TypeStyle,
-            TypeWeight, UiFrame, VimEditor, VisibleToasts, YankFormat, YankPayload, YankSpec,
-            code_gutter_digits, code_gutter_width_px, format_bounded_digest, is_line_marked,
-            select_visible_toasts,
+            ImageFailure, InlineCellEdit, KeymapError, LeaderBinding, LeaderKeymap, LiveLog,
+            LocalBinding, LocalImage, LocalKeymap, MAX_VISIBLE_TOASTS, ModalApp, ModalItem,
+            OverlayId, OverlaySpec, ParagraphSpan, PickerEntry, PickerSpec, RegionObservation,
+            SableElement, SableTone, ScreenSpec, ShellCtx, ShellEffect, ShellObservation,
+            SourceDocument, SourceOptions, SourceSyntax, SourceView, SpanStyle, Subscription,
+            SurfaceRole, TableColumn, TableOptions, TableRowState, TableScrollInfo, TableSelection,
+            TableSpec, TextFit, TextRole, TextSpan, TextState, ToastAction, ToastCard,
+            ToastCountdown, ToastTone, TypeAlign, TypeStyle, TypeWeight, UiFrame, VimEditor,
+            VisibleToasts, YankFormat, YankPayload, YankSpec, code_gutter_digits,
+            code_gutter_width_px, format_bounded_digest, is_line_marked, select_visible_toasts,
         },
         shell::{PaneId, ScrollAlign, SelectionSet, SortDir, SplitAxis, SplitLayout, SplitSlot},
         theme::{Appearance, COLOR_TOKENS, ColorTokens, Rgba8, Theme},

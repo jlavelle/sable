@@ -30,6 +30,8 @@ struct Chat {
     used: usize,
     draft: String,
     plain: bool,
+    tight: bool,
+    watch: Option<usize>,
     followed: Option<bool>,
     log: Vec<String>,
 }
@@ -115,6 +117,18 @@ impl ModalApp for Chat {
     fn view(&self, _: Self::Screen, ui: &mut UiFrame<Msg>) -> El {
         let row = |entry: &Entry, ui: &mut UiFrame<'_, Msg>| {
             let text = entry.search_haystack() + &"\nmore".repeat(entry.lines - 1);
+            if self.watch == Some(entry.id) {
+                return ui.on_visible("watch", El::text(text), Msg::Link(entry.id));
+            }
+            if self.tight {
+                let text = "Åg quick fox ".repeat(entry.lines * 2);
+                return TypeStyle {
+                    scale: 13. / 15.,
+                    leading: 15. * 15. / (13. * 23.),
+                    ..TypeStyle::new(TextRole::Body)
+                }
+                .text(text);
+            }
             if entry.id % 10 != 9 {
                 return El::text(text);
             }
@@ -123,6 +137,7 @@ impl ModalApp for Chat {
             El::stack(vec![El::text(text), link])
         };
         let spec = TableSpec::new(LOG, vec![]);
+        let spec = if self.tight { spec.tight_rows() } else { spec };
         let options = TableOptions::default();
         let open = |entry: &Entry| Msg::Open(entry.id);
         let log = if self.plain {
@@ -610,4 +625,50 @@ fn a_plain_list_at_its_end_stays_when_the_app_unfolds_its_last_row() {
     assert_eq!(focused(&mut h), row(1299));
     let now = h.assert_target_visible(&row(1299)).y;
     assert!((now - top).abs() < 2., "from {top} to {now}");
+}
+
+#[test]
+fn tight_rows_keep_the_focus_ring_around_wrapped_text() {
+    let app = Chat {
+        entries: entries([1, 2]),
+        tight: true,
+        ..Chat::default()
+    };
+    let mut h = ShellTestHarness::with_viewport(app, 960., 960.);
+    h.click_target(&row(1));
+    for zoom in [100, 200] {
+        h.set_zoom(zoom);
+        let first = h.assert_target_visible(&row(1));
+        let next = h.assert_target_visible(&row(2));
+        assert_eq!(focused(&mut h), row(1));
+        assert_eq!(first.h, 17.);
+        assert_eq!(first.bottom() + 2., next.y);
+        h.assert_invariants("adjacent rows");
+    }
+    h.dispatch_app_msg(Msg::Grow(1));
+    let wrapped = h.assert_target_visible(&row(1)).h;
+    assert!(wrapped > 17.);
+    assert_eq!((wrapped - 2.) % 15., 0.);
+    assert!(h.screen_text().contains("Åg quick fox"));
+    assert_eq!(focused(&mut h), row(1));
+    h.assert_invariants("multiple lines");
+}
+
+#[test]
+fn a_clipped_row_only_requests_its_content_on_entry() {
+    let app = Chat {
+        entries: entries(1..=40),
+        watch: Some(1),
+        ..Chat::default()
+    };
+    let mut h = ShellTestHarness::with_viewport(app, 600., 500.);
+    assert!(h.read_app(|chat| chat.log.is_empty()));
+    for count in 1..=2 {
+        h.dispatch_app_msg(Msg::Ask(entries(1..=40), row(1)));
+        h.assert_target_visible(&row(1));
+        h.dispatch_app_msg(Msg::Followed);
+        assert_eq!(h.read_app(|chat| chat.log.len()), count);
+        h.dispatch_app_msg(Msg::End);
+        assert_ends_with(&mut h, 40);
+    }
 }

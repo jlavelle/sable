@@ -6,7 +6,7 @@ mod source;
 #[path = "typography/syntax.rs"]
 mod syntax;
 
-pub use source::{SourceOptions, SourceView};
+pub use source::{SourceDocument, SourceOptions, SourceView};
 pub use syntax::SourceSyntax;
 
 use super::*;

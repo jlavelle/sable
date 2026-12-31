@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    framework::{LocalKeymap, SourceView, TextRole, TypeStyle},
+    framework::{
+        LocalKeymap, SourceDocument, SourceOptions, SourceSyntax, SourceView, TextRole, TypeStyle,
+    },
     testkit::ShellTestHarness,
     vim_input::read_unnamed_register,
 };
@@ -410,6 +412,41 @@ fn visual_line_breaks_are_never_added_to_copied_text() {
         h.dispatch_key_tokens("v y");
         assert_eq!(h.clipboard_text().as_deref(), Some(expected));
         h.dispatch_key_tokens("ctrl-a y");
+        assert_eq!(h.clipboard_text().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn highlighted_source_copies_original_bytes_after_reflow() {
+    const LINE: &str = "\tlet stop = departures.lookup(\"Zürich HB\", \"Basel SBB\", departure.station, scheduled_time);";
+    const BLOCK: &str = "/* Zürich HB\r\n\r\nBasel SBB */\n\tlet stop = departures.lookup(departure.station, scheduled_time);\r\n";
+    for (mut h, expected) in [
+        (
+            open(|_| {
+                SableElement::source_with_options(
+                    "code",
+                    BLOCK,
+                    SourceOptions {
+                        syntax: SourceSyntax::Rust,
+                        ..Default::default()
+                    },
+                )
+            }),
+            BLOCK,
+        ),
+        (
+            open(|_| {
+                SourceDocument::new(LINE, SourceSyntax::Rust)
+                    .render_line(0, TypeStyle::new(TextRole::Code))
+                    .unwrap()
+            }),
+            LINE,
+        ),
+    ] {
+        h.resize(1280., 700.);
+        h.dispatch_key_tokens("ctrl-t ctrl-a");
+        h.resize(360., 520.);
+        h.dispatch_key_tokens("y");
         assert_eq!(h.clipboard_text().as_deref(), Some(expected));
     }
 }

@@ -12,15 +12,28 @@ pub enum SourceView {
 /// Soft wraps start at the text margin. Only source bytes supply indentation.
 type Rows = Vec<(String, selection::RowMap)>;
 
+fn line_ranges(source: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    source
+        .split_inclusive('\n')
+        .chain(source.is_empty().then_some(""))
+        .map(move |raw| {
+            let text = raw
+                .strip_suffix("\r\n")
+                .or_else(|| raw.strip_suffix('\n'))
+                .unwrap_or(raw);
+            let range = start..start + text.len();
+            start += raw.len();
+            range
+        })
+}
+
 fn source_rows(source: &str, cells: usize) -> Rows {
     let cells = cells.max(8);
     let mut lines = Vec::new();
-    let mut base = 0;
-    for raw in source.split_inclusive('\n') {
-        let line = raw
-            .strip_suffix("\r\n")
-            .or_else(|| raw.strip_suffix('\n'))
-            .unwrap_or(raw);
+    for range in line_ranges(source) {
+        let base = range.start;
+        let line = &source[range];
         let mut rendered = String::new();
         let mut map = selection::RowMap {
             start: base,
@@ -83,7 +96,6 @@ fn source_rows(source: &str, cells: usize) -> Rows {
             col += width;
         }
         lines.push((rendered, map));
-        base += raw.len();
     }
     lines
 }
@@ -105,6 +117,68 @@ impl Default for SourceOptions {
             scale: 1.,
             numbered: None,
         }
+    }
+}
+
+/// Source tokenized once for rendering individual logical lines in a virtual list.
+/// Line indices are zero-based. Lines wrap and use the usual text selection targets.
+/// Line separators belong to the caller when lines are rendered separately.
+#[derive(Clone, Debug)]
+pub struct SourceDocument {
+    source: String,
+    lines: Vec<Range<usize>>,
+    tokens: Vec<Token>,
+}
+
+impl SourceDocument {
+    pub fn new(source: impl Into<String>, syntax: SourceSyntax) -> Self {
+        let source = source.into();
+        let tokens = syntax.tokens(&source);
+        let lines = line_ranges(&source).collect();
+        Self {
+            source,
+            lines,
+            tokens,
+        }
+    }
+
+    /// An empty document occupies one blank row.
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn line(&self, index: usize) -> Option<&str> {
+        self.lines
+            .get(index)
+            .map(|range| &self.source[range.clone()])
+    }
+
+    /// Render one logical line with the same tokenization as the full source.
+    pub fn render_line(&self, index: usize, style: TypeStyle) -> Option<SableElement> {
+        let range = self.lines.get(index)?.clone();
+        let first = self
+            .tokens
+            .partition_point(|(token, _)| token.end <= range.start);
+        let tokens = self.tokens[first..]
+            .iter()
+            .take_while(|(token, _)| token.start < range.end)
+            .filter_map(|(token, ink)| {
+                let start = token.start.max(range.start);
+                let end = token.end.min(range.end);
+                (start < end).then(|| (start - range.start..end - range.start, *ink))
+            })
+            .collect();
+        Some(SableElement::from_any(
+            Source {
+                id: "".into(),
+                content: self.source[range].to_owned().into(),
+                view: SourceView::Wrap,
+                numbered: None,
+                tokens,
+                style,
+            }
+            .into_any_element(),
+        ))
     }
 }
 
@@ -285,13 +359,15 @@ impl Layout {
 struct Source {
     id: SharedString,
     content: SharedString,
-    options: SourceOptions,
+    view: SourceView,
+    numbered: Option<CodeBlockOptions>,
+    tokens: Vec<Token>,
+    style: TypeStyle,
 }
 
 impl RenderOnce for Source {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut style = TypeStyle::new(TextRole::Code);
-        style.scale = self.options.scale;
+        let style = self.style;
         let size = px(style.metrics().0);
         let face = window.text_system().resolve_font(&style.face(cx));
         let column = window
@@ -299,7 +375,7 @@ impl RenderOnce for Source {
             .layout_width(face, size, '0')
             .max(px(1.));
         let advance = logical(column);
-        let gutter = self.options.numbered.as_ref().map_or(0., |options| {
+        let gutter = self.numbered.as_ref().map_or(0., |options| {
             let digits = code_gutter_digits(options.first_line, self.content.lines().count());
             let marker = if options.marked_lines.is_empty() {
                 0.
@@ -308,7 +384,7 @@ impl RenderOnce for Source {
             };
             advance * (digits as f32 + marker + 1.5)
         });
-        let pan = match self.options.view {
+        let pan = match self.view {
             SourceView::Wrap => None,
             SourceView::Pan(first) => {
                 let key = SharedString::from(format!("source:{}", self.id));
@@ -332,8 +408,8 @@ impl RenderOnce for Source {
             style,
             advance,
             gutter,
-            numbered: self.options.numbered,
-            tokens: self.options.syntax.tokens(&self.content),
+            numbered: self.numbered,
+            tokens: self.tokens,
         };
         div().w_full().overflow_hidden().child(WrappedBlock {
             text: self.content,
@@ -365,11 +441,18 @@ impl SableElement {
         mut options: SourceOptions,
     ) -> Self {
         let title = options.numbered.as_mut().and_then(|n| n.title.take());
+        let content = content.into();
         let body = Self::from_any(
             Source {
                 id: id.to_owned().into(),
-                content: content.into().into(),
-                options,
+                tokens: options.syntax.tokens(&content),
+                content: content.into(),
+                numbered: options.numbered,
+                view: options.view,
+                style: TypeStyle {
+                    scale: options.scale,
+                    ..TypeStyle::new(TextRole::Code)
+                },
             }
             .into_any_element(),
         );
@@ -457,6 +540,25 @@ mod tests {
             }
             assert_eq!(seen, source.split_whitespace().collect::<String>());
         }
+    }
+
+    #[test]
+    fn document_keeps_multiline_tokens_and_original_lines() {
+        let doc = SourceDocument::new("let x = \"one\ntwo\";\r\nlast", SourceSyntax::Rust);
+        assert_eq!(doc.line_count(), 3);
+        let empty = SourceDocument::new("", SourceSyntax::Plain);
+        assert_eq!(empty.line_count(), 1);
+        assert_eq!(empty.line(0), Some(""));
+        assert_eq!(source_rows("", 8).len(), 1);
+        assert_eq!(doc.line(1), Some("two\";"));
+        assert!(doc.render_line(1, TypeStyle::new(TextRole::Code)).is_some());
+        assert!(doc.render_line(3, TypeStyle::new(TextRole::Code)).is_none());
+        let start = doc.lines[1].start;
+        assert!(
+            doc.tokens
+                .iter()
+                .any(|(range, ink)| range.contains(&start) && *ink == Ink::String)
+        );
     }
 
     #[test]
